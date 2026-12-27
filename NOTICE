@@ -1,0 +1,14 @@
+Tide Compact for DeepSeek Harness
+Copyright (c) 2026 PWater
+
+This plugin integrates with DeepSeek Harness (DSH) and loads DSH's installed
+compaction engine at runtime. It does not bundle the DSH application.
+
+The `preset-standard` declaration in cordis.patch.yml is derived from the
+standard agent preset shipped with @deepseek-ai/dsh-web-app (MIT License,
+Copyright (c) DeepSeek). It is reproduced here so the isolated compaction
+provider can be replaced while retaining the standard preset's tools.
+
+DeepSeek Harness and its official packages are copyright their respective
+authors. Tide Compact is an independent community plugin and is not an official
+DeepSeek product.

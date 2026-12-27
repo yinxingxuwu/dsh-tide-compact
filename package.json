@@ -1,0 +1,63 @@
+{
+  "name": "dsh-tide-compact",
+  "version": "1.0.0",
+  "description": "Window-aware, fail-closed context compaction for DeepSeek Harness: guarded takeover, working-memory anchors, native checkpoint fallback and read-only history recall.",
+  "license": "MIT",
+  "author": "PWater",
+  "type": "module",
+  "engines": {
+    "dsh": "^0.4.0-rc.1",
+    "node": ">=22.0.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "context-compaction",
+    "memory",
+    "tide"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yinxingxuwu/dsh-tide-compact.git"
+  },
+  "homepage": "https://github.com/yinxingxuwu/dsh-tide-compact#readme",
+  "bugs": {
+    "url": "https://github.com/yinxingxuwu/dsh-tide-compact/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./compaction": "./engine.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "engine.js",
+    "version.js",
+    "bridge.js",
+    "memory.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node test/selftest.mjs && node test/client-selftest.mjs",
+    "test:rc1": "node test/rc1-compat.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}

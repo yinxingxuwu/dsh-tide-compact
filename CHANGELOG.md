@@ -1,0 +1,17 @@
+# Changelog
+
+## 1.0.0 - 2026-12-27
+
+First public release.
+
+- DSH 0.4.0-rc.1 compatibility for guarded context compaction, including the
+  routed-quote summary contract and rc.1 standard preset takeover.
+- Three-stage guard: native tool-result pruning, bounded model summaries and a
+  deterministic extractive checkpoint fallback through the native transaction
+  engine.
+- Fail-closed hard limit, timeout/cancellation fencing, breaker and bounded
+  per-step work.
+- Settings page, `/tide [light|standard|deep]` one-shot queue, and dry-run
+  default for safe observation before arming.
+- Working-memory anchors and the read-only `tide_recall` tool for the original
+  append-only session history.

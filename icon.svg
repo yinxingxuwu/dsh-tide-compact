@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Tide Compact">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071a33"/>
+      <stop offset="0.55" stop-color="#0b4b73"/>
+      <stop offset="1" stop-color="#17a6b8"/>
+    </linearGradient>
+    <linearGradient id="moon" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff7dd"/>
+      <stop offset="1" stop-color="#ffd27a"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <circle cx="181" cy="72" r="27" fill="url(#moon)" opacity=".95"/>
+  <path d="M18 152c25-24 51-24 76 0s51 24 76 0 51-24 76 0v30c-25-24-51-24-76 0s-51 24-76 0-51-24-76 0z" fill="#8ce9ee" opacity=".92"/>
+  <path d="M18 187c25-24 51-24 76 0s51 24 76 0 51-24 76 0v29H18z" fill="#e5fbff" opacity=".93"/>
+  <path d="M46 119c12-11 25-11 37 0s25 11 38 0 25-11 37 0" fill="none" stroke="#5dcde0" stroke-width="11" stroke-linecap="round" opacity=".72"/>
+</svg>
