@@ -320,7 +320,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.0.2');
+  assert.equal(VERSION, '1.1.0');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -1775,6 +1775,226 @@ await test('v0.6 memory ledger is cumulative, deduplicated, bounded, and its inj
   assert.equal(__test.memorySummary(ledger).folds, 212);
 });
 
+await test('v1.1 completed progress is extracted separately from decisions, plans and false failures', () => {
+  const events = [
+    { seq: 1, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '日志拆分脚本搞定了，产物写到 dist/report.json。' }] } } },
+    { seq: 2, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '已完成数据库迁移并通过全部测试，下一步只剩发布。' }] } } },
+    { seq: 3, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '修复了A，但是测试失败。' }, { type: 'tool-call', id: 'check', name: 'ops_bash', arguments: JSON.stringify({ command: 'npm test' }) }] } } },
+    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', callId: 'check', content: [{ type: 'tool-result', callId: 'check', content: [{ type: 'text', text: 'npm test: 42 passed, 0 failed\nTIDE_COMPACT_SELFTEST_OK version=1.0.0 passed=76' }] }] } } },
+    { seq: 5, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'todo-1', name: 'todo_write', arguments: JSON.stringify({ todos: [{ content: '写文档', status: 'completed' }, { content: '部署到 npm', status: 'pending' }] }) }] } } },
+    { seq: 6, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '等测试全部通过后再发布，还需要修复B。稍后我会把迁移做完。确保回归测试通过。记得把测试跑通。请在发布前确认备份已完成。测试通过后我会发布。回归通过后我会上线。修复完成后我会通知你。' }] } } },
+    { seq: 7, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '是否已经完成了？' }] } } },
+  ];
+  const session = { eventAt(seq) { return events.find(event => event.seq === seq); } };
+  const batch = __test.extractMemoryAnchors(session, [1, 2, 3, 4, 5, 6, 7]);
+  assert.ok(batch.completed.some(item => item.source === 'assistant' && item.text.includes('日志拆分脚本搞定了')));
+  assert.ok(batch.completed.some(item => item.source === 'assistant' && item.text === '已完成数据库迁移并通过全部测试' && item.weight >= 6), 'completion clause kept with high weight');
+  assert.ok(batch.openLoops.some(item => item.source === 'assistant' && /下一步只剩发布/.test(item.text)), 'same sentence also keeps the remaining step');
+  assert.equal(batch.completed.some(item => /测试失败/.test(item.text)), false, 'adversative failure is not recorded as done');
+  assert.equal(batch.completed.some(item => /等测试全部通过后再发布|是否已经完成了|稍后我会|确保回归测试通过|记得把测试跑通|请在发布前确认|通过后我会|完成后我会/.test(item.text)), false, 'future plan, postposed condition, imperative and question are not recorded as done');
+  assert.equal(batch.errors.length, 0, 'passed tests with 0 failed are not misclassified as errors');
+  assert.equal(batch.completed.filter(item => item.source === 'tool').length, 2, 'explicit tool verification lines are positive evidence');
+  assert.ok(batch.completed.some(item => item.source === 'todo' && item.text === '写文档'), 'completed todo item is archived separately');
+  let ledger = __test.mergeMemoryLedger(__test.emptyMemoryLedger('done-session'), batch, { at: 1, start: 1, end: 7 });
+  const card = __test.renderMemoryAnchor(ledger, { maxChars: 5200, recallAvailable: true });
+  assert.ok(card.includes('已完成/已验证进展'));
+  assert.ok(card.includes('旧工具输出验证线索') && card.includes('TIDE_COMPACT_SELFTEST_OK'));
+  assert.ok(card.includes('日志拆分脚本搞定了') && card.includes('已完成数据库迁移并通过全部测试'));
+  assert.ok(!card.includes('- [已完成 · seq 5] 写文档'), 'completed todo is not duplicated in the active todo snapshot');
+  assert.ok(card.includes('部署到 npm'), 'pending todo remains visible');
+  assert.ok(card.length <= 5200);
+});
+
+await test('v1.1 completed milestones survive chatter, resolve matching stale loops, and remain visible in the card', () => {
+  let ledger = __test.mergeMemoryLedger(__test.emptyMemoryLedger('retention'), {
+    events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+    instructions: [], decisions: [], artifacts: [], commands: [], errors: [], todos: null,
+    completed: [
+      { seq: 1, text: 'v1.0.0 已发布到 npm 并完成公网哈希校验', weight: 7, source: 'tool' },
+    ],
+    openLoops: [{ seq: 2, text: '下一步还要写文档并部署', weight: 2, source: 'assistant' }],
+  }, { at: 10, start: 1, end: 2 });
+  assert.equal(ledger.openLoops.length, 1);
+  ledger = __test.mergeMemoryLedger(ledger, {
+    events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+    instructions: [{ seq: 200, text: '必须遵守长期约束'.repeat(10), weight: 4 }],
+    decisions: Array.from({ length: 30 }, (_, i) => ({ seq: 201 + i, text: `旧决策 ${i}：保留兼容`, weight: 3, source: 'assistant' })),
+    openLoops: [], artifacts: [{ seq: 240, tool: 'apply_patch', path: 'plugins/dsh-tide-compact/memory.js', action: 'update' }],
+    commands: [{ seq: 241, tool: 'ops_bash', text: 'node test.mjs' }], errors: [],
+    todos: { seq: 242, todos: [{ content: '写文档并部署', status: 'completed' }] },
+    completed: [{ seq: 20, text: '写文档并部署已完成', weight: 5, source: 'assistant' }],
+  }, { at: 20, start: 20, end: 20 });
+  for (let round = 1; round <= 160; round++) {
+    ledger = __test.mergeMemoryLedger(ledger, {
+      events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+      instructions: [], decisions: [], openLoops: [], artifacts: [], commands: [], errors: [], todos: null,
+      completed: [{ seq: 300 + round, text: `第${round}轮常规检查已完成`, weight: 4, source: 'assistant' }],
+    }, { at: 30 + round, start: 300 + round, end: 300 + round });
+  }
+  assert.ok(ledger.completed.length <= 120);
+  assert.ok(ledger.completed.some(item => item.text.includes('v1.0.0 已发布到 npm')), 'early high-signal milestone survives equal-weight chatter');
+  assert.equal(ledger.openLoops.some(item => item.text.includes('下一步还要写文档并部署')), false, 'later matching completion closes the old loop');
+  assert.ok(ledger.resolvedLoops >= 1);
+  const summary = __test.memorySummary(ledger);
+  assert.ok(summary.anchors.completed >= 2 && summary.anchors.resolvedLoops >= 1);
+  for (const maxChars of [800, 1600, 4000, 5200]) {
+    const card = __test.renderMemoryAnchor(ledger, { maxChars, recallAvailable: true });
+    assert.ok(card.length <= maxChars, `card ${card.length} > ${maxChars}`);
+  }
+  const full = __test.renderMemoryAnchor(ledger, { maxChars: 5200, recallAvailable: true });
+  assert.ok(full.includes('已完成/已验证进展'));
+  assert.ok(full.includes('v1.0.0 已发布到 npm 并完成公网哈希校验'), 'early milestone is visible, not merely stored in the ledger');
+  assert.ok(full.includes(`第160轮常规检查已完成`), 'recent completion is visible too');
+  assert.ok(!full.includes('旧自述里的未完成/后续线索（可能后来已完成，需核对）\n- [seq 2'), 'resolved loop is not shown as open');
+});
+
+await test('v1.1 legacy ledgers migrate completed statements and todo history without deleting future plans or decisions', () => {
+  const legacy = {
+    version: __test.MEMORY_VERSION, sessionId: 'legacy-done', updatedAt: 1, folds: 2, events: 10,
+    instructions: [],
+    decisions: [
+      { seq: 1, text: '日记已经写好了☐。', weight: 4, source: 'assistant' },
+      { seq: 2, text: '等 drain 修好了再看。', weight: 4, source: 'assistant' },
+      { seq: 3, text: '根因已定位：复合键。', weight: 4, source: 'assistant' },
+      { seq: 4, text: '已发布 v1.0.2 到 npm，公网 tarball 哈希一致。', weight: 4, source: 'assistant' },
+    ],
+    openLoops: [{ seq: 3, text: '下一步还要写文档', weight: 2, source: 'assistant' }],
+    artifacts: [], commands: [], errors: [],
+    todos: { seq: 5, todos: [{ content: '写文档', status: 'completed' }, { content: '后续再复查', status: 'pending' }] },
+    toolCounts: {}, checkpointCount: 0, compactionIds: [], reconcileThroughSeq: 0,
+  };
+  const clean = __test.sanitizeMemoryLedger(legacy);
+  assert.deepEqual(clean.decisions.map(item => item.text), ['等 drain 修好了再看。', '根因已定位：复合键。'], 'future plan and normal decision stay decisions');
+  assert.equal(clean.decisions.some(item => /写好了|已发布 v1\.0\.2/.test(item.text)), false);
+  assert.ok(clean.completed.some(item => item.text === '日记已经写好了☐。' && item.source === 'assistant'));
+  assert.ok(clean.completed.some(item => item.text.includes('已发布 v1.0.2')));
+  assert.ok(clean.completed.some(item => item.text === '写文档' && item.source === 'todo'), 'old completed todo is recovered from snapshot');
+  assert.equal(clean.openLoops.some(item => /写文档/.test(item.text)), false, 'matching old loop is resolved during migration');
+  assert.equal(clean.resolvedLoops, 1);
+  const again = __test.sanitizeMemoryLedger(clean);
+  assert.equal(again.completed.length, clean.completed.length, 'migration is idempotent');
+  assert.equal(again.resolvedLoops, clean.resolvedLoops, 'resolved count is not incremented twice');
+  const card = __test.renderMemoryAnchor(clean, { maxChars: 5200, recallAvailable: true });
+  assert.ok(card.includes('已完成/已验证进展') && card.includes('日记已经写好了'));
+  assert.ok(card.includes('已发布 v1.0.2 到 npm'), 'legacy completed work is promoted into the visible done section');
+  assert.ok(card.includes('后续再复查'), 'pending todo stays in the active snapshot');
+  assert.ok(card.includes('根因已定位：复合键'), 'normal decision is not lost');
+});
+
+await test('v1.1 tool evidence, loop resolution, self-healing migration and tight cards stay precision-safe', () => {
+  const toolLines = [
+    '未全部通过 (3/5)',
+    'not all tests passed: 3 of 5 passed',
+    'partial: 3 of 5 checks passed',
+    '3/5 passed',
+    '全部通过，但仍有一项待复核',
+    'syntax_ok',
+    'token_length=40 prefix_ok=yes',
+    '29: 已发布到 npm，可直接安装：',
+    'Line 2560: console.log(`TIDE_COMPACT_SELFTEST_OK version=${VERSION} passed=${passed}`);',
+    '1860: assert.equal(st.memoryPersistError, null);',
+    'TIDE_COMPACT_SELFTEST_OK version=1.1.0 passed=80',
+    '✅ Published package dsh-tide-compact@1.1.0',
+    '5/5 tests passed',
+    'Tests: 0 tests failed, 42 passed',
+  ];
+  const events = [
+    { seq: 1, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'verify', name: 'ops_bash', arguments: JSON.stringify({ command: 'npm test' }) }] } } },
+    { seq: 2, type: 'tool/result', data: { message: { role: 'tool', callId: 'verify', content: [{ type: 'tool-result', callId: 'verify', content: [{ type: 'text', text: toolLines.join('\n') }] }] } } },
+    { seq: 3, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'read', name: 'grep', arguments: JSON.stringify({ pattern: 'published' }) }] } } },
+    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', callId: 'read', content: [{ type: 'tool-result', callId: 'read', content: [{ type: 'text', text: 'TIDE_COMPACT_SELFTEST_OK version=1.1.0 passed=80\nPublished package dsh-tide-compact@1.1.0' }] }] } } },
+  ];
+  const toolBatch = __test.extractMemoryAnchors({ eventAt(seq) { return events.find(event => event.seq === seq); } }, [1, 2, 3, 4]);
+  const toolCompleted = toolBatch.completed.filter(item => item.source === 'tool');
+  assert.deepEqual(toolCompleted.map(item => item.text), [
+    'TIDE_COMPACT_SELFTEST_OK version=1.1.0 passed=80',
+    '✅ Published package dsh-tide-compact@1.1.0',
+    '5/5 tests passed',
+    'Tests: 0 tests failed, 42 passed',
+  ]);
+  assert.equal(toolBatch.completed.some(item => /未全部通过|not all|partial|3\/5|待复核|syntax_ok|prefix_ok|Line 2560|1860:|29:/.test(item.text)), false);
+  assert.equal(toolBatch.errors.length, 0, 'source listings and lowercase *_ok are neither errors nor verification');
+
+  const base = {
+    events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+    instructions: [], decisions: [], completed: [], openLoops: [], artifacts: [], commands: [], errors: [], todos: null,
+  };
+  let strict = __test.mergeMemoryLedger(__test.emptyMemoryLedger('strict-loop'), {
+    ...base, openLoops: [{ seq: 1, text: '写文档并部署', weight: 2, source: 'assistant' }],
+  }, { at: 1, start: 1, end: 1 });
+  strict = __test.mergeMemoryLedger(strict, {
+    ...base, completed: [{ seq: 2, text: '写文档已完成', weight: 5, source: 'assistant' }],
+  }, { at: 2, start: 2, end: 2 });
+  assert.equal(strict.openLoops.length, 1, 'partial action overlap must not close a larger task');
+  assert.equal(strict.resolvedLoops, 0);
+  strict = __test.mergeMemoryLedger(strict, {
+    ...base, openLoops: [{ seq: 3, text: '发布 v1.1', weight: 2, source: 'assistant' }],
+  }, { at: 3, start: 3, end: 3 });
+  strict = __test.mergeMemoryLedger(strict, {
+    ...base, completed: [{ seq: 4, text: '已确认发布 v1.1 方案', weight: 5, source: 'assistant' }],
+  }, { at: 4, start: 4, end: 4 });
+  assert.equal(strict.openLoops.some(item => item.text === '发布 v1.1'), true, 'confirming a plan is not performing the release');
+
+  const contaminated = {
+    version: 1, sessionId: 'heal', folds: 2, events: 10,
+    instructions: [], decisions: [], openLoops: [], artifacts: [], commands: [], toolCounts: [],
+    completed: [
+      { seq: 1, text: 'syntax_ok', source: 'tool', weight: 7 },
+      { seq: 2, text: '29: 已发布到 npm，可直接安装：', source: 'tool', weight: 7 },
+      { seq: 3, text: 'TIDE_COMPACT_SELFTEST_OK version=1.1.0 passed=80', source: 'tool', weight: 7 },
+      { seq: 4, text: '=0，看到 calls 变了再读一次 inflight 区分已完成；', source: 'assistant', weight: 3 },
+      { seq: 5, text: '日记已经写好了☐。', source: 'assistant', weight: 3 },
+    ],
+    errors: [
+      { seq: 1, text: '1860: assert.equal(st.memoryPersistError, null);', weight: 2 },
+      { seq: 2, text: 'Error: real failure', weight: 2 },
+    ],
+  };
+  const healed = __test.sanitizeMemoryLedger(contaminated);
+  assert.deepEqual(healed.completed.map(item => item.text), ['TIDE_COMPACT_SELFTEST_OK version=1.1.0 passed=80', '日记已经写好了☐。'], 'load-time revalidation drops false positives written by an earlier build');
+  assert.deepEqual(healed.errors.map(item => item.text), ['Error: real failure'], 'source-style error listings are scrubbed while real errors stay');
+  assert.equal(__test.sanitizeMemoryLedger(healed).completed.length, healed.completed.length);
+
+  const longTodo = `写完文档${'补充'.repeat(150)}`;
+  const legacyTodo = {
+    version: 1, sessionId: 'long-todo', folds: 2, events: 10,
+    instructions: [], decisions: [], openLoops: [], artifacts: [], commands: [], errors: [], toolCounts: [],
+    todos: { seq: 5, todos: [{ content: longTodo, status: 'completed' }, { content: '继续检查边界', status: 'pending' }] },
+  };
+  const cleanTodo = __test.sanitizeMemoryLedger(legacyTodo);
+  const archivedTodo = cleanTodo.completed[0].text;
+  const snapshotTodo = cleanTodo.todos.todos.find(item => item.status === 'completed').content;
+  assert.ok(archivedTodo.length <= 260 && snapshotTodo.length <= 260);
+  assert.equal(archivedTodo, snapshotTodo, 'archived and snapshot todo use the same clipped representation');
+  const todoCard = __test.renderMemoryAnchor(cleanTodo, { maxChars: 5000, recallAvailable: true });
+  assert.equal((todoCard.match(/写完文档/g) || []).length, 1, 'long completed todo is archived once, not duplicated in the snapshot');
+  assert.ok(!todoCard.includes('- [已完成 · seq 5]'));
+  assert.ok(todoCard.includes('继续检查边界'));
+
+  const rich = {
+    version: 1, sessionId: 'tight-card', folds: 1, events: 8,
+    instructions: [{ seq: 1, text: `必须保留约束${'边界'.repeat(30)}`, weight: 4 }],
+    decisions: [{ seq: 2, text: '结论：保留 pinned ledger 与原始日志', weight: 4, source: 'assistant' }],
+    completed: [{ seq: 3, text: '已完成发布并通过全部测试', weight: 7, source: 'tool' }],
+    openLoops: [{ seq: 4, text: '下一步还要复查边界', weight: 2, source: 'assistant' }],
+    artifacts: [{ seq: 5, tool: 'apply_patch', path: 'plugins/dsh-tide-compact/memory.js', action: 'update' }],
+    commands: [{ seq: 6, tool: 'ops_bash', text: 'node test/selftest.mjs' }],
+    errors: [{ seq: 7, text: 'Error: real failure', weight: 2 }],
+    todos: { seq: 8, todos: [{ content: '后续再复查', status: 'pending' }] },
+  };
+  const titleStarts = ['模型自报待办快照', '已完成/已验证进展', '用户曾明确提出的要求', '旧助手自述/前序记录', '旧自述里的未完成', '工作文件/路径线索', '关键命令线索', '失败/异常线索'];
+  for (const maxChars of [600, 800, 1200]) {
+    const tight = __test.renderMemoryAnchor(rich, { maxChars, recallAvailable: true });
+    assert.ok(tight.length <= maxChars, `tight card ${tight.length} > ${maxChars}`);
+    assert.ok(tight.endsWith('不要猜测或重复已做过的工作。'), 'footer stays intact');
+    const lines = tight.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (!titleStarts.some(prefix => lines[i].startsWith(prefix))) continue;
+      assert.ok(lines[i + 1]?.startsWith('- '), `section title without any item: ${lines[i]}`);
+    }
+  }
+});
+
 await test('v0.6 recall reads original history read-only: exact seq, literal keywords, tool args/results, case and miss honesty', async () => {
   const { s, seqs } = memoryFixture();
   const exact = await __test.recallSessionHistory(s, { seq: seqs[0], max_chars: 5000 });
@@ -1807,7 +2027,7 @@ await test('v0.6 tide_recall tool registers optional, renders bounded text, is r
     assert.equal(status.features.recallTool, true);
     assert.equal(status.features.memoryAnchors, true);
     assert.equal(status.config.memoryEnabled, true);
-    assert.equal(status.config.memoryAnchorChars, 4000);
+    assert.equal(status.config.memoryAnchorChars, 5200);
     const definition = h.tools.registered.get('tide_recall');
     assert.ok(definition);
     const before = h.session.events.size;
@@ -1853,7 +2073,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.0.2');
+    assert.equal(status.version, '1.1.0');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);
@@ -1893,6 +2113,36 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     assert.equal(events.filter(e => e.type === 'memory-handoff-attached').length, 2, 'one attach before reload and one reconstructed retry');
     assert.equal(h.session.events.size, 1 + 24 + h.calls.summarized + 1, 'only one actual tide memory message entered the raw log');
     assert.ok(h.session.eventAt(2).data.content[0].text.includes('禁止截屏'), 'original early brief still exists verbatim');
+  } catch (error) { console.error(readStatus(h)?.sessions?.[0], h.calls); throw error; } finally { try { h.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+await test('v1.1 real pre-step compaction attaches completed work in its own section and keeps the remaining next step', async () => {
+  const h = makeHarness({ tokens: bigTokens(24), types: alternating(24), engineMode: 'ok-fixed', withTools: true });
+  try {
+    h.session.events.get(2).data.source = { kind: 'user' };
+    h.session.events.get(2).data.content = [{ type: 'text', text: `${'普通背景。'.repeat(260)}硬性约束：保留原始日志。` }];
+    h.session.events.get(3).data.message.content = [{ type: 'text', text: '日志拆分脚本搞定了，产物写到 dist/report.json。' }];
+    h.session.events.get(5).data.message.content = [{ type: 'text', text: '已完成数据库迁移并通过全部测试，下一步只剩发布。' }];
+    const decision = await runPreDecision(h);
+    assert.equal(decision.kind, 'enter');
+    const attached = decision.messages.find(message => message.source?.kind === 'tide-compact-memory');
+    assert.ok(attached, 'completed work causes one memory anchor to be attached');
+    const text = attached.content[0].text;
+    assert.ok(text.includes('已完成/已验证进展'));
+    assert.ok(text.includes('日志拆分脚本搞定了'));
+    assert.ok(text.includes('已完成数据库迁移并通过全部测试'));
+    assert.ok(text.includes('下一步只剩发布'), 'mixed sentence keeps the open next step too');
+    assert.ok(text.includes('保留原始日志'), 'constraints stay visible alongside completed work');
+    const status = readStatus(h);
+    const st = status.sessions[0];
+    assert.equal(status.config.memoryAnchorChars, 5200);
+    assert.ok(st.memory.anchors.completed >= 2);
+    assert.ok(st.memory.anchors.openLoops >= 1);
+    const files = fs.readdirSync(path.join(h.dir, 'memory'));
+    assert.equal(files.length, 1);
+    const ledger = JSON.parse(fs.readFileSync(path.join(h.dir, 'memory', files[0]), 'utf8'));
+    assert.equal(ledger.completed.some(item => item.text.includes('日志拆分脚本搞定了')), true);
+    assert.equal(ledger.decisions.some(item => /日志拆分脚本搞定了|已完成数据库迁移并通过全部测试/.test(item.text)), false, 'completed statements are not duplicated in ordinary decisions');
   } catch (error) { console.error(readStatus(h)?.sessions?.[0], h.calls); throw error; } finally { try { h.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
 

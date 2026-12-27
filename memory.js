@@ -1,4 +1,4 @@
-// dsh-tide-compact — memory half (v1.0.2)
+// dsh-tide-compact — memory half (v1.1.0)
 //
 // Two deliberately separate ideas:
 //   1. A bounded, derived memory anchor distilled from committed compactions.
@@ -23,6 +23,7 @@ export const MAX_TRACKED_COMPACTIONS = 256;
 const LIMITS = Object.freeze({
   instructions: 100,
   decisions: 160,
+  completed: 120,
   openLoops: 80,
   artifacts: 160,
   commands: 100,
@@ -34,7 +35,47 @@ const USER_CONSTRAINT_RE = /(必须|不要|不能|禁止|只认|记住|以后|�
 const STRONG_RE = /(决定|结论|最终|根因|修好|已完成|已部署|已恢复|已修复|resolved|fixed|root cause|decided|completed|deployed)/i;
 const OPEN_RE = /(\bTODO\b|FIXME|待办|待处理|待确认|待补|还需|仍需|尚未|还没|下一步|接下来|后续|未完成|遗留|阻塞|remaining|follow[- ]?up|next step|to do|pending)/i;
 const ERROR_RE = /(error\b|\bfailed\b|\bfailure\b|\bexception\b|\btimed? ?out\b|\bnot found\b|\brefused\b|\bexit code [1-9]\d*\b|失败|错误|异常|超时|拒绝|找不到)/i;
-const ZERO_ERRORS_RE = /\berrors?\s*[:=]\s*0\b|\b0\s+errors?\b/i;
+const ZERO_ERRORS_RE = /(?:\b0|\bno)\s+(?:\w+\s+){0,2}(?:errors?|failures?|failed|problems?)\b|\b(?:errors?|failures?|failed)\s*[:=]\s*0\b/i;
+// Explicit result phrasing only. Bare "通过" is often "through/by", and bare
+// "修复" can be a plan ("需要修复"), so neither is evidence that work landed.
+const DONE_RESULT_RE = /(已完成|完成了|做完了|搞定了|改好了|修好了|写好了|跑通了|跑过了|改掉了|修掉了|加上了|补上了|装好了|建好了|保存好了|生成好了|安装好了|部署好了|清理好了|发布好了|发布成功|发布完成|已发布|已上线|上线了|已修复|修复了|修复完成|修复成功|已解决|解决了|解决完成|已提交|已推送|推送成功|已合并|合并成功|已上传|上传成功|已部署|已恢复|已删除|删除了|删掉了|已清理|清理完成|已实现|实现了|已写入|写入成功|已生成|已验证|验证通过|测试通过|回归通过|检查通过|通过(?:全部|所有)?(?:测试|回归|验收|检查)|全部通过|全部过了|全绿|全过|搞绿|已通过|已确认|确认了|已更新|更新好了|已安装|安装了|已创建|创建成功|已收藏|已记录|已压缩|已保存|已重启|重启成功|已启动|启动成功|completed successfully|successfully (?:completed|finished|fixed|resolved|implemented|deployed|published|uploaded|merged|verified)|(?:^|[.;]\s*)(?:completed|finished|fixed|resolved|implemented|deployed|published|uploaded|merged|verified|green|succeeded)\b)/i;
+const DURABLE_DONE_RE = /(发布|上线|推送|提交|合并|上传|部署|修复|解决|实现|写入|生成|删除|清理|迁移|重构|升级|安装|创建|验证通过|测试通过|回归通过|检查通过|全部通过|全绿|全过|published|deployed|released|fixed|resolved|implemented|uploaded|merged|verified)/i;
+// Completion is high-signal only when the sentence does not also describe a
+// plan, question, unmet condition or failure. These guards deliberately trade
+// recall for precision: a missed completion stays reachable through decisions,
+// artifacts and tide_recall; a false "done" could make the agent skip real work.
+const NOT_DONE_RE = /(尚未|还没|还未|没有完成|未完成|未能|没能|没做完|没完成|未通过|不通过|没通过|尚未做|还没做|未做|没做|无法|不能|不要|先记|以后再|待办|待处理|待确认|待定|等待|等到|监听|等[^，。；\n]{0,24}(?:再|后|时|完成|修好|通过|发布)|准备|计划|打算|将会|将要|预计|希望|建议|可以|需要|还需|仍需|下一步|接下来|后续|继续|正在|目前正|即将|马上|遗留|但是|不过|然而|可是|区分|判断|如果|若|一旦|是否|失败|不成功|未成功|后(?:我|我们)?(?:会|将|要|再)|\bfailed\b|\bfailure\b|\bexception\b|\btimed? ?out\b|超时|TODO|FIXME|pending|not yet|not done|unfinished|still need|need to|should|must|remember to|don't|do not|before|after|if |whether|(?:^|[，,；;]\s*)(?:我们?|大家)?(?:将|会|要|打算|计划|准备|希望|预计|应该?|必须|需要|不要|别|可以|请|确保|务必|记得|注意|稍后|明天|改天|回头|晚点|待会儿|等会儿|之后)|\b(?:will|shall|please|ensure)\b)/i;
+const QUESTION_DONE_RE = /[?？]\s*$|(?:吗|么|嘛)\s*[。.!！]?\s*$|^(?:是否|有没有|能否|怎么|如何|为什么|为何|check\b|verify\b|ensure\b)/i;
+const REMAINING_RE = /^(?:下一步|接下来|后续|剩余|只剩|还剩|尚需|还需|仍需|待(?:办|处理|确认|补|发布|完成|验证))/;
+// Tool output evidence is intentionally narrower than assistant prose: a
+// numeric pass count, a named OK marker, or an explicit publish/build/verify
+// success line. A bare "passed"/"done"/"*_ok" word is not enough. The uppercase
+// marker check is deliberately case-sensitive: /i would turn "syntax_ok" or
+// "prefix_ok" into a fake verification result.
+const TOOL_SUCCESS_CS_RE = /\b[A-Z][A-Z0-9_]*_(?:SELFTEST_)?OK\b/;
+const TOOL_SUCCESS_RE = /(?:\b[1-9]\d*\s+(?:passed|tests?\s+passed|checks?\s+passed|assertions?\s+passed)\b|\bpassed\s*[:=]\s*[1-9]\d*\b|\b(?:tests?|checks?|suites?|selftest|smoke)\s*(?:OK|passed|green)\b|\ball\s+(?:tests?|checks?|suites?)\s+(?:passed|green|ok)\b|(?:^|[✅✔✓]\s*)Published package\b|^successfully\s+(?:published|built|compiled|installed|uploaded|pushed|deployed|verified)\b|^(?:build|compile|install|publish|upload|deploy|merge)\s+(?:succeeded|successful|completed)\b)/i;
+const TOOL_SUCCESS_EXACT_RE = /^(?:[✅✔✓]\s*)?(?:已发布|发布成功|上传成功|推送成功|合并成功|部署成功|构建成功|编译成功|安装成功|验证通过|测试通过|回归通过|检查通过|全部通过|全绿)[。.!！]?$/;
+const TOOL_PARTIAL_RE = /(尚未|未全部|未通过|未成功|没(?:有)?通过|并非|不是|仍有一项|还有一项|待复核|待确认|待补|\bnot\s+(?:all|yet|passed|complete|green)\b|\bpartial(?:ly)?\b|\bskipped\b|\bpending\b)/i;
+
+/** Source listings, grep hits and code excerpts are not execution evidence.
+ * Reject line-number prefixes, code syntax and embedded template expressions. */
+function isCodeLikeToolLine(line) {
+  const s = cleanInline(line);
+  if (!s) return false;
+  if (/^(?:Line\s+\d+\s*:|(?:\S+\.(?:mjs|cjs|jsx?|tsx?|json|md|txt|py|log)):\d+:|(?:\S+:\s*)?\d+\s*[:|]|(?:[•✔✓-]\s*)?\d+\s*[:|])/i.test(s)) return true;
+  if (/(?:console\.(?:log|error|warn)|assert\.|\$\{|=>|｀|<\/?[a-z][^>]*>)/i.test(s)) return true;
+  return /^(?:\/\/|#\s*[A-Za-z]|import\s|export\s|const\s|let\s|var\s|function\s|class\s)/.test(s);
+}
+
+function isToolVerificationLine(line) {
+  const s = cleanInline(line);
+  if (s.length < 8 || s.length > 360 || isCodeLikeToolLine(s)) return false;
+  if (TOOL_PARTIAL_RE.test(s)) return false;
+  for (const match of s.matchAll(/(\d+)\s*(?:of|\/)\s*(\d+)\s+(?:tests?|checks?|assertions?)?\s*(?:passed|ok|green)\b/gi)) {
+    if (Number(match[1]) !== Number(match[2])) return false;
+  }
+  return TOOL_SUCCESS_CS_RE.test(s) || TOOL_SUCCESS_EXACT_RE.test(s) || TOOL_SUCCESS_RE.test(s);
+}
 
 function finiteText(value) {
   return typeof value === 'string' ? value : '';
@@ -149,11 +190,41 @@ function statements(text) {
 }
 
 function keywordScore(text) {
-  const hits = text.match(DECISION_RE);
+  // Use a global matcher: DECISION_RE contains a capture group, and a plain
+  // match() would count the full match plus its group as two keyword hits.
+  const hits = finiteText(text).match(new RegExp(DECISION_RE.source, 'gi'));
   let score = Math.min(4, hits?.length ?? 0);
   if (STRONG_RE.test(text)) score += 2;
   if (OPEN_RE.test(text)) score += 1;
   return score;
+}
+
+/** Score explicit completed/verified work. Returns 0 for plans, questions,
+ * unmet conditions and failures so a stale "must still do X" sentence cannot
+ * be mislabeled as done. */
+export function completionScore(text, { trustedStatus = false } = {}) {
+  const s = cleanInline(text);
+  if (!DONE_RESULT_RE.test(s)) return 0;
+  if (!trustedStatus && (NOT_DONE_RE.test(s) || QUESTION_DONE_RE.test(s))) return 0;
+  let score = 3;
+  if (DURABLE_DONE_RE.test(s)) score += 2;
+  if (/(全部|回归|验收|上线|发布|推送|提交|合并|部署|根因|修复|验证)/.test(s)) score += 1;
+  return Math.min(9, score);
+}
+
+/** A sentence can report a landed result and the next remaining step:
+ * "已完成迁移并通过测试，下一步只剩发布。" Split only at an explicit next-step
+ * transition so both facts are kept, while adversative clauses such as
+ * "已完成 A，但是测试失败" stay together and do not count as completion. */
+function progressParts(statement) {
+  const text = cleanInline(statement);
+  const match = /[，,；;]\s*(?=(?:下一步|接下来|后续|剩余|只剩|还剩|尚需|还需|仍需|待(?:办|处理|确认|补|发布|完成|验证)))/u.exec(text);
+  if (!match || match.index <= 0) return { doneText: text, openText: text, mixed: false };
+  return {
+    doneText: text.slice(0, match.index).trim(),
+    openText: text.slice(match.index).replace(/^[，,；;]\s*/u, '').trim(),
+    mixed: true,
+  };
 }
 
 function looksLikePath(key, value) {
@@ -208,7 +279,14 @@ function walkToolArguments(value, seq, tool, batch, depth = 0) {
       .filter(item => ['pending', 'in_progress', 'completed'].includes(item.status))
       .slice(0, 80)
       .map(item => ({ content: clipStored(item.content, 260), status: item.status }));
-    if (todos.length > 0) batch.todos = { seq, todos };
+    if (todos.length > 0) {
+      batch.todos = { seq, todos };
+      for (const item of todos) {
+        if (item.status !== 'completed') continue;
+        const detail = completionScore(item.content, { trustedStatus: true });
+        (batch.completed ??= []).push({ seq, text: clipStored(item.content, 520), weight: Math.max(4, detail), source: 'todo' });
+      }
+    }
   }
   for (const [key, item] of Object.entries(value)) {
     if (typeof item === 'string') {
@@ -246,7 +324,8 @@ function checkpointBody(text) {
 export function emptyMemoryLedger(sessionId = '') {
   return {
     version: MEMORY_VERSION, sessionId, updatedAt: 0, folds: 0, events: 0,
-    instructions: [], decisions: [], openLoops: [], artifacts: [], commands: [], errors: [],
+    instructions: [], decisions: [], completed: [], openLoops: [], artifacts: [], commands: [], errors: [],
+    resolvedLoops: 0,
     todos: null, todoSeq: 0, toolCounts: {}, checkpointCount: 0,
     compactionIds: [], reconcileThroughSeq: 0, reconcileInitialized: false, backfillDone: false,
   };
@@ -255,14 +334,16 @@ export function emptyMemoryLedger(sessionId = '') {
 /**
  * Extract only deterministic leads from the exact surface nodes a committed
  * compaction is about to shadow. It never parses secrets out of tool output;
- * tool results contribute only short error lines for the ledger.
+ * tool results contribute only short error lines and explicit pass/publish
+ * verification markers for the ledger.
  */
 export function extractMemoryAnchors(session, seqs) {
   const batch = {
     events: 0, counts: { users: 0, assistants: 0, tools: 0, checkpoints: 0, synthetic: 0, others: 0, toolCalls: 0 },
-    toolCounts: {}, instructions: [], decisions: [], openLoops: [], artifacts: [], commands: [], errors: [], todos: null,
+    toolCounts: {}, instructions: [], decisions: [], completed: [], openLoops: [], artifacts: [], commands: [], errors: [], todos: null,
   };
   const seenStatement = new Set();
+  const toolNamesByCallId = new Map();
   for (const seq of Array.isArray(seqs) ? seqs : []) {
     let ev;
     try { ev = session?.eventAt?.(seq); } catch { ev = undefined; }
@@ -277,10 +358,27 @@ export function extractMemoryAnchors(session, seqs) {
         // A pre-v0.6 checkpoint is the only survivor of older turns. Salvage
         // its explicit result/open-work statements before it is rolled again.
         for (const statement of statements(checkpointBody(text))) {
+          const parts = progressParts(statement);
+          const doneScore = parts.doneText ? completionScore(parts.doneText) : 0;
+          if (doneScore > 0) {
+            const doneKey = `cp:done:${parts.doneText.toLowerCase()}`;
+            if (!seenStatement.has(doneKey)) {
+              seenStatement.add(doneKey);
+              batch.completed.push({ seq, text: clipStored(parts.doneText, 520), weight: doneScore, source: 'checkpoint' });
+            }
+            if (parts.mixed && parts.openText && (OPEN_RE.test(parts.openText) || REMAINING_RE.test(parts.openText))) {
+              const openKey = `cp:loop:${parts.openText.toLowerCase()}`;
+              if (!seenStatement.has(openKey)) {
+                seenStatement.add(openKey);
+                batch.openLoops.push({ seq, text: parts.openText, weight: Math.max(1, keywordScore(parts.openText)), source: 'checkpoint' });
+              }
+            }
+            continue;
+          }
           const key = `cp:${statement.toLowerCase()}`;
           if (seenStatement.has(key)) continue;
           seenStatement.add(key);
-          if (OPEN_RE.test(statement)) batch.openLoops.push({ seq, text: statement, weight: keywordScore(statement), source: 'checkpoint' });
+          if (OPEN_RE.test(statement)) batch.openLoops.push({ seq, text: statement, weight: Math.max(1, keywordScore(statement)), source: 'checkpoint' });
           else if (keywordScore(statement) > 0) batch.decisions.push({ seq, text: statement, weight: keywordScore(statement), source: 'checkpoint' });
         }
       } else if (kind === undefined || kind === 'user') {
@@ -308,11 +406,35 @@ export function extractMemoryAnchors(session, seqs) {
       const message = eventMessage(ev);
       const content = message?.content;
       if (Array.isArray(content)) {
-        for (const block of content) if (block && block.type === 'tool-call') recordToolCall(block, seq, batch);
+        for (const block of content) {
+          if (!block || block.type !== 'tool-call') continue;
+          const callId = block.id ?? block.callId ?? block.toolCallId;
+          if (callId !== undefined && callId !== null) toolNamesByCallId.set(String(callId), finiteText(block.name));
+          recordToolCall(block, seq, batch);
+        }
       }
       let added = 0;
       for (const statement of statements(plainMessageText(message))) {
-        if (added >= 8) break;
+        if (added >= 10) break;
+        const parts = progressParts(statement);
+        const doneScore = parts.doneText ? completionScore(parts.doneText) : 0;
+        if (doneScore > 0) {
+          const doneKey = `a:done:${parts.doneText.toLowerCase()}`;
+          if (!seenStatement.has(doneKey)) {
+            seenStatement.add(doneKey);
+            batch.completed.push({ seq, text: clipStored(parts.doneText, 520), weight: doneScore, source: 'assistant' });
+            added += 1;
+          }
+          if (parts.mixed && parts.openText && (OPEN_RE.test(parts.openText) || REMAINING_RE.test(parts.openText))) {
+            const openKey = `a:loop:${parts.openText.toLowerCase()}`;
+            if (!seenStatement.has(openKey) && added < 10) {
+              seenStatement.add(openKey);
+              batch.openLoops.push({ seq, text: parts.openText, weight: Math.max(1, keywordScore(parts.openText)), source: 'assistant' });
+              added += 1;
+            }
+          }
+          continue;
+        }
         const score = keywordScore(statement);
         if (score <= 0) continue;
         const key = `a:${statement.toLowerCase()}`;
@@ -327,22 +449,89 @@ export function extractMemoryAnchors(session, seqs) {
       batch.counts.tools += 1;
       const message = eventMessage(ev);
       const flat = flattenText(message?.content, 24_000);
-      let captured = 0;
+      const callId = message?.callId ?? message?.toolCallId ?? ev.data?.callId ?? ev.data?.toolCallId;
+      const resultTool = callId !== undefined && callId !== null ? (toolNamesByCallId.get(String(callId)) ?? '') : '';
+      // Only shell/execution tools can yield command verification evidence.
+      // A read/grep/apply_patch result merely quotes source/docs and must not
+      // turn an "已发布" mention into proof that work landed.
+      const canCaptureSuccess = /(?:bash|shell|exec|command|terminal)/i.test(resultTool);
+      let capturedErrors = 0;
+      let capturedSuccesses = 0;
       for (const rawLine of flat.text.split(/\r?\n/)) {
-        if (captured >= 3) break;
         const line = cleanInline(rawLine);
-        if (line.length < 8 || ZERO_ERRORS_RE.test(line) || !ERROR_RE.test(line)) continue;
-        batch.errors.push({ seq, text: clipStored(line, 260), weight: 2 });
-        captured += 1;
+        if (line.length < 8) continue;
+        if (isCodeLikeToolLine(line)) continue;
+        if (!ZERO_ERRORS_RE.test(line) && ERROR_RE.test(line)) {
+          if (capturedErrors < 3) {
+            batch.errors.push({ seq, text: clipStored(line, 260), weight: 2 });
+            capturedErrors += 1;
+          }
+          continue;
+        }
+        if (canCaptureSuccess && capturedSuccesses < 5 && isToolVerificationLine(line)) {
+          batch.completed.push({ seq, text: clipStored(line, 280), weight: 7, source: 'tool' });
+          capturedSuccesses += 1;
+        }
       }
     } else batch.counts.others += 1;
   }
   return batch;
 }
 
-function atomKey(atom) { return cleanInline(atom?.text).toLowerCase(); }
+function atomKey(atom) {
+  return cleanInline(atom?.text).toLowerCase()
+    .replace(/[｀`*_~]/g, '')
+    .replace(/^[（(\[【「『"“”‘’]+/u, '')
+    .replace(/[）)\]】」』"“”‘’]+$/u, '')
+    .replace(/[。.；;，,!！?？：:]+$/u, '')
+    .trim();
+}
 
-function keepAtoms(existing, incoming, limit, { chronological = true } = {}) {
+/** Task-shaped key for conservative open-loop resolution. Auxiliary status
+ * words are stripped and the whole normalized task phrase must then match
+ * exactly; partial action overlap is never enough to close a loop. */
+function taskKey(text) {
+  let key = atomKey({ text });
+  // Remove up to two stacked auxiliary prefixes: "下一步还要写文档" →
+  // "写文档". Then strip a terminal completion marker.
+  for (let pass = 0; pass < 2; pass++) {
+    key = key.replace(/^(?:已经?|完成了?|已完成|搞定了?|做完了?|下一步|接下来|后续|还要?|还需要?|仍需|尚未|还没|先|要|去|把)\s*/u, '').trim();
+  }
+  return key
+    .replace(/\s*(?:已经?完成|已完成|完成了?|搞定了?|做完了?|已验证)$/u, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+function resolveLoopsWithCompletions(openLoops, completed) {
+  const done = (Array.isArray(completed) ? completed : [])
+    .filter(item => item && Number.isFinite(item.seq) && typeof item.text === 'string')
+    .map(item => ({ seq: item.seq, key: taskKey(item.text) }))
+    .filter(item => item.key.length >= 2);
+  const kept = [];
+  let resolved = 0;
+  for (const loop of Array.isArray(openLoops) ? openLoops : []) {
+    const key = taskKey(loop?.text);
+    let hit = false;
+    if (key.length >= 2) {
+      for (const item of done) {
+        if (!(item.seq > loop.seq)) continue;
+        // Exact normalized task key only. Substring containment was unsafe:
+        // "写文档已完成" would wrongly close "写文档并部署", and confirming a
+        // release plan would look like performing the release.
+        if (item.key === key) {
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (hit) resolved += 1;
+    else kept.push(loop);
+  }
+  return { kept, resolved };
+}
+
+function keepAtoms(existing, incoming, limit, { chronological = true, recentShare = 0.7 } = {}) {
   const map = new Map();
   for (const atom of [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])]) {
     if (!atom || typeof atom.text !== 'string' || !atom.text.trim()) continue;
@@ -363,7 +552,7 @@ function keepAtoms(existing, incoming, limit, { chronological = true } = {}) {
   if (values.length > limit) {
     // Keep most recent history and the strongest older milestones. This
     // prevents a burst of recent chatter from evicting early decisions.
-    const recentCount = Math.ceil(limit * 0.7);
+    const recentCount = Math.ceil(limit * recentShare);
     const bySeq = [...values].sort((a, b) => a.seq - b.seq);
     const recent = bySeq.slice(-recentCount);
     const recentKeys = new Set(recent.map(atomKey));
@@ -413,6 +602,12 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
   const base = previous && previous.version === MEMORY_VERSION ? previous : emptyMemoryLedger(meta.sessionId ?? previous?.sessionId ?? '');
   const knownIds = Array.isArray(base.compactionIds) ? base.compactionIds.filter(id => typeof id === 'string' && id) : [];
   const compactionId = typeof meta.compactionId === 'string' && meta.compactionId ? meta.compactionId : null;
+  // Completed work gets its own larger old-milestone reserve than ordinary
+  // decisions: even many recent "verified/passed" notes must not evict an
+  // earlier release, fix or artifact-completion milestone.
+  const completed = keepAtoms(base.completed, batch?.completed, LIMITS.completed, { recentShare: 0.55 });
+  const pendingLoops = keepAtoms(base.openLoops, batch?.openLoops, LIMITS.openLoops);
+  const loopResolution = resolveLoopsWithCompletions(pendingLoops, completed);
   const next = {
     ...emptyMemoryLedger(base.sessionId || meta.sessionId || ''),
     ...base,
@@ -421,7 +616,9 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
     events: (Number(base.events) || 0) + (Number(batch?.events) || 0),
     instructions: keepAtoms(base.instructions, batch?.instructions, LIMITS.instructions),
     decisions: keepAtoms(base.decisions, batch?.decisions, LIMITS.decisions),
-    openLoops: keepAtoms(base.openLoops, batch?.openLoops, LIMITS.openLoops),
+    completed,
+    openLoops: loopResolution.kept,
+    resolvedLoops: Math.max(0, Number(base.resolvedLoops) || 0) + loopResolution.resolved,
     artifacts: keepArtifacts(base.artifacts, batch?.artifacts, LIMITS.artifacts),
     commands: keepCommands(base.commands, batch?.commands, LIMITS.commands),
     errors: keepErrors(base.errors, batch?.errors, LIMITS.errors),
@@ -455,7 +652,7 @@ export function memorySummary(ledger) {
   return {
     version: ledger.version ?? null, folds: Number(ledger.folds) || 0, events: Number(ledger.events) || 0,
     updatedAt: Number(ledger.updatedAt) || 0,
-    anchors: { instructions: count('instructions'), decisions: count('decisions'), openLoops: count('openLoops'), artifacts: count('artifacts'), commands: count('commands'), errors: count('errors'), todos: Array.isArray(ledger.todos?.todos) ? ledger.todos.todos.length : 0, priorCheckpoints: Number(ledger.checkpointCount) || 0 },
+    anchors: { instructions: count('instructions'), decisions: count('decisions'), completed: count('completed'), openLoops: count('openLoops'), resolvedLoops: Number(ledger.resolvedLoops) || 0, artifacts: count('artifacts'), commands: count('commands'), errors: count('errors'), todos: Array.isArray(ledger.todos?.todos) ? ledger.todos.todos.length : 0, priorCheckpoints: Number(ledger.checkpointCount) || 0 },
     lastFold: ledger.lastFold ?? null,
   };
 }
@@ -465,6 +662,47 @@ export function memorySummary(ledger) {
 export function sanitizeMemoryLedger(ledger) {
   if (!ledger || typeof ledger !== 'object') return ledger;
   const atoms = (list, max) => Array.isArray(list) ? list.map(item => item && typeof item === 'object' && typeof item.text === 'string' ? { ...item, text: clipText(item.text, max) } : item) : [];
+  // One-time additive migration from the old schema (no completed array).
+  // Move explicit completion statements out of the saturated decisions bucket
+  // and recover todo items already marked completed before newer snapshots
+  // dropped them. Nothing is discarded: non-completion decisions stay put.
+  const legacyCompleted = !Array.isArray(ledger.completed);
+  let decisionInput = Array.isArray(ledger.decisions) ? ledger.decisions : [];
+  let completedInput = Array.isArray(ledger.completed) ? ledger.completed : [];
+  let migratedResolved = 0;
+  if (legacyCompleted) {
+    const keptDecisions = [];
+    for (const item of decisionInput) {
+      const score = item && typeof item === 'object' && typeof item.text === 'string' ? completionScore(item.text) : 0;
+      if (score > 0) completedInput.push({ ...item, weight: Math.max(Number(item.weight) || 0, score) });
+      else keptDecisions.push(item);
+    }
+    for (const item of Array.isArray(ledger.todos?.todos) ? ledger.todos.todos : []) {
+      if (!item || item.status !== 'completed' || typeof item.content !== 'string') continue;
+      // Use the same 260-char representation as the todo snapshot so the
+      // archived copy is recognised and not rendered twice.
+      const content = clipText(item.content, 260);
+      const detail = completionScore(content, { trustedStatus: true });
+      completedInput.push({ seq: Number(ledger.todos.seq) || 0, text: content, weight: Math.max(4, detail), source: 'todo' });
+    }
+    decisionInput = keptDecisions;
+  }
+  let openLoops = atoms(ledger.openLoops, 520);
+  // Revalidate on every load as well as on first migration. This drops false
+  // positives written by an earlier build or a looser reader, and makes the
+  // sanitizer's completed/loop invariants self-healing for derived caches.
+  const completed = atoms(completedInput, 520).filter(item => {
+    if (!item || typeof item !== 'object' || typeof item.text !== 'string') return false;
+    if (item.source === 'tool') return isToolVerificationLine(item.text);
+    if (item.source === 'todo') return true;
+    return completionScore(item.text) > 0;
+  });
+  const resolution = resolveLoopsWithCompletions(openLoops, completed);
+  openLoops = resolution.kept;
+  migratedResolved = resolution.resolved;
+  const errors = (Array.isArray(ledger.errors) ? ledger.errors : [])
+    .map(item => item && typeof item === 'object' ? { ...item, text: clipText(item.text ?? '', 260) } : item)
+    .filter(item => !(item && typeof item.text === 'string' && isCodeLikeToolLine(item.text)));
   const toolCounts = {};
   if (ledger.toolCounts && typeof ledger.toolCounts === 'object') {
     for (const [name, count] of Object.entries(ledger.toolCounts)) {
@@ -480,11 +718,13 @@ export function sanitizeMemoryLedger(ledger) {
     reconcileInitialized: ledger.reconcileInitialized === true,
     backfillDone: ledger.backfillDone === true,
     instructions: atoms(ledger.instructions, 1200),
-    decisions: atoms(ledger.decisions, 520),
-    openLoops: atoms(ledger.openLoops, 520),
+    decisions: atoms(decisionInput, 520),
+    completed,
+    openLoops,
+    resolvedLoops: Math.max(0, Number(ledger.resolvedLoops) || 0) + migratedResolved,
     artifacts: Array.isArray(ledger.artifacts) ? ledger.artifacts.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), path: clipText(item.path ?? '', 420), action: clipText(item.action ?? '', 24) } : item) : [],
     commands: Array.isArray(ledger.commands) ? ledger.commands.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), text: clipText(item.text ?? '', 260) } : item) : [],
-    errors: Array.isArray(ledger.errors) ? ledger.errors.map(item => item && typeof item === 'object' ? { ...item, text: clipText(item.text ?? '', 260) } : item) : [],
+    errors,
     todos: ledger.todos && typeof ledger.todos === 'object' && Array.isArray(ledger.todos.todos)
       ? { ...ledger.todos, todos: ledger.todos.todos.filter(item => item && typeof item === 'object' && ['pending', 'in_progress', 'completed'].includes(item.status)).map(item => ({ ...item, content: clipText(item.content ?? '', 260) })) }
       : null,
@@ -527,43 +767,86 @@ export function renderMemoryAnchor(ledger, options = {}) {
   if (bodyBudget <= 0) return `${header ? `${header}\n` : ''}${footer}`.slice(0, maxChars);
 
   const todoOrder = { in_progress: 0, pending: 1, completed: 2 };
-  const todos = [...(ledger.todos?.todos ?? [])].sort((a, b) => (todoOrder[a.status] ?? 9) - (todoOrder[b.status] ?? 9)).map(item => {
+  const archivedTodoKeys = new Set((ledger.completed ?? []).filter(item => item?.source === 'todo').map(item => `${Number(item.seq) || 0}\u0000${cleanInline(item.text)}`));
+  const todos = [...(ledger.todos?.todos ?? [])]
+    .filter(item => !(item.status === 'completed' && archivedTodoKeys.has(`${Number(ledger.todos?.seq) || 0}\u0000${cleanInline(item.content)}`)))
+    .sort((a, b) => (todoOrder[a.status] ?? 9) - (todoOrder[b.status] ?? 9)).map(item => {
     const label = item.status === 'in_progress' ? '进行中' : item.status === 'completed' ? '已完成' : '待办';
     return `[${label} · seq ${ledger.todos.seq}] ${clipText(item.content, 170)}`;
   });
   const instructions = [...(ledger.instructions ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq)).map(item => `[seq ${item.seq}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(item.text, 190)}`);
   const provenance = item => item.source === 'checkpoint' ? ' · 前序检查点转述' : ' · 助手自述未独立验证';
   const decisions = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq)).map(item => `[seq ${item.seq}${provenance(item)}] ${clipText(item.text, 190)}`);
+  const completedProvenance = item => item.source === 'tool' ? ' · 旧工具输出验证线索'
+    : item.source === 'todo' ? ' · 待办工具自报已完成' : provenance(item);
+  const completed = [...(ledger.completed ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq)).map(item => `[seq ${item.seq}${completedProvenance(item)}] ${clipText(item.text, 190)}`);
   const loops = [...(ledger.openLoops ?? [])].reverse().map(item => `[seq ${item.seq}${provenance(item)}] ${clipText(item.text, 170)}`);
   const artifacts = [...(ledger.artifacts ?? [])].reverse().map(item => `[seq ${item.seq} · ${clipText(item.tool, 64)}${item.action ? `/${clipText(item.action, 24)}` : ''}] ${clipText(item.path, 180)}`);
   const commands = [...(ledger.commands ?? [])].reverse().map(item => `[seq ${item.seq} · ${clipText(item.tool, 64)}] ${clipText(item.text, 170)}`);
   const errors = [...(ledger.errors ?? [])].reverse().map(item => `[seq ${item.seq} · 旧工具输出不可信摘录] ${clipText(item.text, 170)}`);
 
+  const completedTitle = '已完成/已验证进展（助手、待办或旧工具输出自报，非独立证明；先核对避免重复，不推翻当前任务）';
+  const instructionsTitle = '用户曾明确提出的要求/约束（原话节选，旧要求可能已变更）';
+  const decisionsTitle = '旧助手自述/前序记录线索（未独立验证，非事实清单）';
   const sections = [
-    { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', lines: todos, weight: 0.12, max: 12, cap: 4200 },
-    { title: '用户曾明确提出的要求/约束（原话节选，旧要求可能已变更）', lines: instructions, weight: 0.23, max: 10, cap: 4500 },
-    { title: '旧助手自述/前序记录线索（未独立验证，非事实清单）', lines: decisions, weight: 0.27, max: 16, cap: 7000 },
-    { title: '旧自述里的未完成/后续线索（可能后来已完成，需核对）', lines: loops, weight: 0.10, max: 6, cap: 3000 },
-    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', lines: artifacts, weight: 0.13, max: 12, cap: 5000 },
-    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', lines: commands, weight: 0.07, max: 6, cap: 2500 },
-    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', lines: errors, weight: 0.08, max: 6, cap: 2500 },
+    { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', lines: todos, weight: 0.05, max: 10, cap: 3200 },
+    { title: completedTitle, lines: completed, weight: 0.31, max: 16, cap: 6500 },
+    { title: instructionsTitle, lines: instructions, weight: 0.22, max: 10, cap: 4500 },
+    { title: decisionsTitle, lines: decisions, weight: 0.16, max: 12, cap: 6000 },
+    { title: '旧自述里的未完成/后续线索（可能后来已完成，需核对）', lines: loops, weight: 0.06, max: 6, cap: 3000 },
+    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', lines: artifacts, weight: 0.10, max: 12, cap: 5000 },
+    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', lines: commands, weight: 0.05, max: 5, cap: 2500 },
+    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', lines: errors, weight: 0.05, max: 5, cap: 2500 },
   ].filter(section => section.lines.length > 0);
 
   const rendered = [];
+  const allocations = new Map();
   const weightSum = sections.reduce((sum, section) => sum + section.weight, 0) || 1;
   for (const section of sections) {
-    const cap = Math.min(section.cap, Math.max(110, Math.floor(bodyBudget * section.weight / weightSum)));
+    // Never reserve a fixed 110-char minimum per section: with eight non-empty
+    // sections under a tight handoff budget that overflowed the body and the
+    // final cut could leave a half-rendered section title.
+    const cap = Math.min(section.cap, Math.max(0, Math.floor(bodyBudget * section.weight / weightSum)));
     const text = fitSection(section.title, section.lines, cap, section.max);
-    if (text) rendered.push(text);
+    if (text) {
+      allocations.set(section.title, { index: rendered.length, cap });
+      rendered.push(text);
+    }
+  }
+  // Reclaim unused space for the two continuity-critical sections. Without
+  // this, a short/empty low-priority section could leave hundreds of chars
+  // unused while completed milestones were dropped from the card.
+  const usedChars = () => rendered.reduce((sum, text, index) => sum + text.length + (index ? 1 : 0), 0);
+  for (const title of [completedTitle, instructionsTitle]) {
+    const section = sections.find(item => item.title === title);
+    const allocation = allocations.get(title);
+    if (!section || !allocation) continue;
+    const spare = bodyBudget - usedChars();
+    if (spare < 60) break;
+    const wider = fitSection(title, section.lines, allocation.cap + spare, section.max);
+    if (wider.length > rendered[allocation.index].length) {
+      rendered[allocation.index] = wider;
+      allocation.cap += spare;
+    }
   }
   const body = rendered.join('\n');
   let result = `${header ? `${header}\n` : ''}${body}${body ? '\n' : ''}${footer}`;
   if (result.length > maxChars) {
-    // Budgeting should already fit. Keep this final guard UTF-16 safe enough
-    // for the log format (no splitting a surrogate pair).
-    let cut = maxChars - footer.length - 2;
-    if (cut > 0 && /[\uD800-\uDBFF]/.test(result[cut - 1] ?? '')) cut -= 1;
-    result = cut > 0 ? `${result.slice(0, cut)}\n${footer}` : result.slice(0, maxChars);
+    // Budgeting should already fit. If an unusual combination still overflows,
+    // discard whole trailing item lines and then their orphaned section titles;
+    // never slice through a title or fact mid-line.
+    const prefix = header ? `${header}\n` : '';
+    const lines = body ? body.split('\n') : [];
+    const titles = new Set(sections.map(section => section.title));
+    while (lines.length) {
+      const candidate = `${prefix}${lines.join('\n')}${lines.length ? '\n' : ''}${footer}`;
+      if (candidate.length <= maxChars) break;
+      lines.pop();
+      while (lines.length && titles.has(lines[lines.length - 1])) lines.pop();
+    }
+    const trimmed = lines.join('\n');
+    result = `${prefix}${trimmed}${trimmed ? '\n' : ''}${footer}`;
+    if (result.length > maxChars) result = result.slice(0, maxChars);
   }
   return result;
 }

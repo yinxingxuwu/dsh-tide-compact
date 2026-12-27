@@ -4,7 +4,7 @@
 
 ## 中文介绍
 
-**Tide Compact（潮汐压缩）** 是面向 **DeepSeek Harness 0.4.0-rc.1** 的开源上下文压缩守卫。它面向长对话和长任务：在每次模型步骤前保守估算上下文压力，需要时通过 DSH 原生事务压缩旧历史，并尽量保住后续仍然有效的约束、决策和未结事项。
+**Tide Compact（潮汐压缩）** 是面向 **DeepSeek Harness 0.4.0-rc.1** 的开源上下文压缩守卫。它面向长对话和长任务：在每次模型步骤前保守估算上下文压力，需要时通过 DSH 原生事务压缩旧历史，并尽量保住后续仍然有效的约束、决策、已完成进展和未结事项。
 
 ### 为什么用它
 
@@ -17,6 +17,7 @@
 - **默认安全试运行**：安装后 `dryRun: true`，先观察状态页和预算读数，不自动接管；确认合适后，在 **设置 → Tide Compact** 关闭 dry-run 即可启用。界面还提供三档强度（轻量、标准、深度）、实时状态和每会话一次的手动队列。
 - **`/tide` 手动触发**：`/tide`、`/tide light`、`/tide standard`、`/tide deep` 会排队一次压缩尝试，在会话下一次可执行的模型步骤前运行，不会额外唤醒空闲会话。
 - **工作记忆与原文召回**：成功压缩后会记录一份有界的工作记忆锚点，供后续步骤参考。只读工具 `tide_recall` 可按关键词、路径、标识符搜索原始追加日志，或按 `seq` 读取原始事件。
+- **完成后不丢账（v1.1）**：压缩后的锚点新增“已完成/已验证进展”独立栏，优先保留已发布、已修复、已验证、已写入等完成事实，不再让它们和普通旁白争抢决策栏。助手的完成陈述、待办工具里 `completed` 的任务、旧工具输出里明确的通过/发布线索会分开记录；后续完成证据会关闭同主题的旧“未完成”线索；升级后旧账本会自动迁移已有完成句和待办历史，不需要重建会话。
 
 ### 适合谁
 
@@ -45,6 +46,7 @@ dsh plugin --profile web add github:yinxingxuwu/dsh-tide-compact
 ### 数据与边界
 
 - 运行数据默认在 `~/.dsh/tide-compact/`（可用 `dataDir` 覆盖），包含状态、审计日志和由压缩历史派生的记忆；Tide 自己不发起额外网络请求，模型摘要走宿主配置的模型路由。
+- 单张记忆锚点默认上限 `memoryAnchorChars: 5200`（可在 800–12000 间调整），仍须按真实消息权重计费后低于硬限制；完成线索来自助手、待办或工具的自报，卡片会明确标注“非独立证明”，使用前应结合当前文件和最新工具结果核对。
 - 确定性摘录是基于结构和模式的兜底，不等同于语义理解，也不是无损摘要；原始追加日志仍是最终底账。
 - Tide 依赖 DSH 的压缩接口，当前公开发布只声明并验证了 `0.4.0-rc.1`；升级宿主后需要同步更新插件。
 - 记忆中的常见凭据形态会脱敏，但不能保证识别所有秘密，请把数据目录视为敏感数据。
@@ -83,6 +85,12 @@ original append-only session history.
 - **Working memory and recall** — successful compaction records a bounded
   memory anchor for later steps. The read-only `tide_recall` tool searches
   original events by keyword/path/identifier or reads an event by `seq`.
+- **Completed progress is preserved (v1.1)** — a dedicated section keeps
+  explicit done/verified milestones (published, fixed, verified, written and
+  completed todo items) ahead of ordinary decisions, archives tool-output
+  pass/publish evidence separately, resolves matching stale open loops, and
+  migrates legacy ledgers automatically. The default anchor budget is 5,200
+  characters.
 
 ## Requirements
 

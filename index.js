@@ -1,4 +1,4 @@
-// dsh-tide-compact — host half (v1.0.2)
+// dsh-tide-compact — host half (v1.1.0)
 // A self-contained, window-aware context guard for DeepSeek Harness 0.3.0-rc.5.
 //
 // Contract:
@@ -76,7 +76,7 @@ const DEFAULT_CONFIG = Object.freeze({
   fallbackDigestChars: 12000,
   maxFallbackCheckpointsPerStep: 16,
   memoryEnabled: true,
-  memoryAnchorChars: 4000,
+  memoryAnchorChars: 5200,
   maxSummaryFailures: 2,
   failureCooldownMs: 300000,
   dataDir: '~/.dsh/tide-compact',
