@@ -101,6 +101,16 @@ original append-only session history.
   closures and tight-budget omissions remain deliverable. `tide_recall` accepts `seq: 0`, reports an honest displayed-hit
   count, and redacts credential-shaped values before snippet extraction.
 
+### UI wording note (v1.2.1)
+
+The Tide settings panel identifies its own phases as Tide model
+summarization/fallback and labels the transaction kernel as DSH's borrowed
+`compactRegion`. The chat card title `compact` and the `/compact` command are
+hard-coded by the DSH host UI/command plugin and are intentionally left
+untouched; `compact` is the transaction name, not the provider owner. Check
+`engineOwner`, `pressureOwner`, `pressureArmed` and the audit `origin` for
+ownership.
+
 ## Requirements
 
 - DeepSeek Harness `0.4.0-rc.1` desktop or web host with the standard

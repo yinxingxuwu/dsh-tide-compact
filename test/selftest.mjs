@@ -320,7 +320,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.2.0');
+  assert.equal(VERSION, '1.2.1');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -2351,7 +2351,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.2.0');
+    assert.equal(status.version, '1.2.1');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);

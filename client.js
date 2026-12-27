@@ -1,4 +1,4 @@
-// dsh-tide-compact — client half (v1.2.0)
+// dsh-tide-compact — client half (v1.2.1)
 // Adds 「设置 → 潮汐压缩」: live switch, simple strategy levels, a read-only
 // status view and an explicit one-shot "compress before my next send" queue.
 // Host state: GET /tide-compact/state; POST toggle / compact.
@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const STATE_URL = '/tide-compact/state';
     const TOGGLE_URL = '/tide-compact/toggle';
     const COMPACT_URL = '/tide-compact/compact';
-    const VERSION_FALLBACK = '1.2.0';
+    const VERSION_FALLBACK = '1.2.1';
 
     const DICTS = {
       zh: {
@@ -85,22 +85,22 @@ window.__ModuleLoader__.load({
         phaseOk: '舒适区 · 不需要压缩',
         phaseDry: '试运行 · 已发现候选范围',
         phaseOver: '已过阈值 · 正在处理',
-        phaseSummarizing: '正在做原生摘要…',
+        phaseSummarizing: '潮汐正在做模型摘要…',
         phaseProcessing: '潮汐正在剪枝、摘要或提交检查点…',
-        phaseSummarized: '已摘要 · 上下文已回落',
+        phaseSummarized: '潮汐摘要完成 · 上下文已回落',
         phasePruned: '已剪过工具输出 · 已回到阈值内',
-        phaseFallback: '已落确定性检查点兜底',
+        phaseFallback: '已落潮汐确定性检查点兜底',
         phaseBlocked: '已拦截 · 仍超安全线',
         phaseWaiting: '等待路由…',
         phaseError: '守卫报错 · 已拦截本次请求',
         phaseDegraded: '降级放行 · 仍高于软阈值',
-        phaseNativePending: '上次原生事务未收尾 · 暂不重复压缩',
+        phaseNativePending: '上次压缩事务未收尾 · 暂不重复压缩',
         phaseManualDegraded: '手动尝试完成 · 未确认缩减 · 仍低于自动软阈值',
         phaseManualUnconfirmed: '手动检查点已提交 · 提交后测量失败 · 大小未确认',
-        phaseModelFallback: '模型摘要未成功 · 正在检查摘录兜底…',
-        phaseFallbackRetry: '摘录兜底未成功 · 正在处理…',
+        phaseModelFallback: '潮汐模型摘要未成功 · 正在检查摘录兜底…',
+        phaseFallbackRetry: '潮汐摘录兜底未成功 · 正在处理…',
         phaseUnknown: '状态未知或正在处理 · 请查看实时状态或审计',
-        ownershipTide: '自动压力：潮汐接管（已武装）',
+        ownershipTide: '自动压力：潮汐接管（已武装；聊天卡里的 compact 是宿主通用名）',
         ownershipTideFallback: '引擎属于潮汐，但当前试运行／停用：普通压力交还官方内核',
         ownershipTideOff: '引擎属于潮汐；继承的自动压力已配置为关闭',
         ownershipInstalled: '当前仍报告 installed（旧会话或旧 revision）；重启／新根会话后才会切到 Tide',
@@ -113,7 +113,7 @@ window.__ModuleLoader__.load({
         lastError: '最近错误：{message}',
         configTitle: '策略',
         configLine: '窗口 {windowRatio}% 开始准备 · 留 {safetyRatio}% 安全余量 · 摘要范围 ≤ 消息预算的 {inputRatio}% · 重试汇总最多 {maxSteps} 次',
-        engineLine: '引擎 {engine} · 工具剪枝 {pruner} · 原生摘要 {model} · 零模型兜底 {fallback}',
+        engineLine: '自动压缩：潮汐守卫 · 事务内核 {engine}（借用 DSH 官方实现） · 工具剪枝 {pruner} · 模型摘要 {model} · 零模型兜底 {fallback}',
         enabledYes: '已启用',
         enabledNo: '关闭',
         pathsTitle: '文件',
@@ -185,22 +185,22 @@ window.__ModuleLoader__.load({
         phaseOk: 'Comfortable · nothing to do',
         phaseDry: 'Dry run · candidate found',
         phaseOver: 'Above threshold · handling',
-        phaseSummarizing: 'Native summarization in progress…',
+        phaseSummarizing: 'Tide model summarization in progress…',
         phaseProcessing: 'Tide is pruning, summarizing or committing a checkpoint…',
-        phaseSummarized: 'Summarized · context fell back',
+        phaseSummarized: 'Tide summarization finished · context fell back',
         phasePruned: 'Tool output pruned · below threshold',
-        phaseFallback: 'Deterministic checkpoint fallback used',
+        phaseFallback: 'Tide deterministic checkpoint fallback used',
         phaseBlocked: 'Blocked · still above the hard line',
         phaseWaiting: 'Waiting for route…',
         phaseError: 'Guard error · request blocked',
         phaseDegraded: 'Degraded pass · still above the soft target',
-        phaseNativePending: 'Previous native transaction pending · not re-entering',
+        phaseNativePending: 'Previous compaction transaction pending · not re-entering',
         phaseManualDegraded: 'Manual attempt done · no confirmed reduction · still below auto soft target',
         phaseManualUnconfirmed: 'Manual checkpoint committed · post-commit measurement failed · size unconfirmed',
-        phaseModelFallback: 'Model summary unsuccessful · checking extractive fallback…',
-        phaseFallbackRetry: 'Extractive fallback unsuccessful · still handling…',
+        phaseModelFallback: 'Tide model summary unsuccessful · checking extractive fallback…',
+        phaseFallbackRetry: 'Tide extractive fallback unsuccessful · still handling…',
         phaseUnknown: 'Unknown or in-progress state · check live status or audit',
-        ownershipTide: 'Automatic pressure: Tide owns it (armed)',
+        ownershipTide: 'Automatic pressure: Tide owns it (armed; “compact” in chat is the host transaction label)',
         ownershipTideFallback: 'Engine is Tide-owned but dry-run/disabled: ordinary pressure handed back to the official core',
         ownershipTideOff: 'Engine is Tide-owned; inherited automatic pressure is configured off',
         ownershipInstalled: 'Still reporting installed (old session or revision); restart/new root session switches to Tide',
@@ -213,7 +213,7 @@ window.__ModuleLoader__.load({
         lastError: 'Last error: {message}',
         configTitle: 'Policy',
         configLine: 'Prepare at {windowRatio}% of window · {safetyRatio}% safety margin · summary span ≤ {inputRatio}% of message budget · up to {maxSteps} summary passes per step',
-        engineLine: 'Engine {engine} · tool pruner {pruner} · native summary {model} · model-free fallback {fallback}',
+        engineLine: 'Automatic compaction: Tide guard · transaction kernel {engine} (borrowed from DSH) · tool pruner {pruner} · model summary {model} · model-free fallback {fallback}',
         enabledYes: 'Yes', enabledNo: 'No',
         pathsTitle: 'Files',
         paths: 'State {state} · audit {audit}',
@@ -296,7 +296,7 @@ window.__ModuleLoader__.load({
       const pct = r => Math.round(Number(r) * 1000) / 10 + '%';
       const statusKey = !state ? 'loading' : busy ? 'busy' : badgeKey;
       const configText = state ? fill(t('configLine'), { windowRatio: pct(cfg.thresholdRatio), safetyRatio: pct(cfg.safetyRatio), inputRatio: pct(cfg.summaryInputRatio), maxSteps: cfg.maxCompactionsPerStep ?? '—' }) : '';
-      const engineText = state ? fill(t('engineLine'), { engine: 'native compactRegion', pruner: cfg.pruneToolResults ? t('enabledYes') : t('enabledNo'), model: cfg.allowModelSummary ? t('enabledYes') : t('enabledNo'), fallback: cfg.allowExtractiveFallback ? t('enabledYes') : t('enabledNo') }) : '';
+      const engineText = state ? fill(t('engineLine'), { engine: 'DSH compactRegion', pruner: cfg.pruneToolResults ? t('enabledYes') : t('enabledNo'), model: cfg.allowModelSummary ? t('enabledYes') : t('enabledNo'), fallback: cfg.allowExtractiveFallback ? t('enabledYes') : t('enabledNo') }) : '';
       const capabilities = (state && state.capabilities) || null;
       const engineOwner = capabilities && capabilities.engineOwner;
       const pressureOwner = capabilities && capabilities.pressureOwner;

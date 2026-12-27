@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.1 - 2026-12-28
+
+Wording-only patch; no compaction or memory behavior change.
+
+- Clarify the Tide settings panel so ownership is unambiguous: phases say
+  “潮汐正在做模型摘要 / 潮汐摘要完成 / 潮汐确定性检查点兜底” instead of
+  “原生摘要”, and the policy line reads “自动压缩：潮汐守卫 · 事务内核
+  DSH compactRegion（借用 DSH 官方实现）”.
+- When armed, the ownership line now notes that `compact` in the chat card is
+  the host's generic transaction label, not an indication that the official
+  provider still owns ordinary pressure.
+- The official chat UI's hard-coded `compact` command title and `/compact`
+  command are intentionally not patched by this plugin.
+
 ## 1.2.0 - 2026-12-28
 
 Memory-integrity and incremental-handoff release.
