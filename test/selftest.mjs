@@ -320,7 +320,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.1.0');
+  assert.equal(VERSION, '1.2.0');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -1995,6 +1995,284 @@ await test('v1.1 tool evidence, loop resolution, self-healing migration and tigh
   }
 });
 
+await test('v1.2 Tide-generated digests and memory cards are never re-ingested or nested by later folds', () => {
+  const events = [
+    { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '总目标：保持记忆连续。硬性约束：禁止自动启动外部服务。' }] } } },
+    { seq: 2, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '已完成旧接口迁移并通过全部测试，下一步只剩发布说明。' }] } } },
+    { seq: 3, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'patch-1', name: 'apply_patch', arguments: JSON.stringify({ path: 'D:/proj/src/a.js', patch: '*** Begin Patch' }) }] } } },
+  ];
+  const session = { eventAt(seq) { return events.find(event => event.seq === seq); } };
+  const firstBatch = __test.extractMemoryAnchors(session, [1, 2, 3]);
+  let ledger = __test.mergeMemoryLedger(__test.emptyMemoryLedger('roundtrip'), firstBatch, { at: 1, start: 1, end: 3 });
+  const baseCounts = Object.fromEntries(['instructions', 'decisions', 'completed', 'openLoops', 'artifacts', 'commands', 'errors'].map(key => [key, ledger[key].length]));
+  assert.ok(baseCounts.instructions >= 1 && baseCounts.completed >= 1 && baseCounts.openLoops >= 1 && baseCounts.artifacts >= 1);
+  const digest = __test.deterministicDigest(session, [1, 2, 3], { reason: 'roundtrip-test', tokens: 100, maxChars: 7000 });
+  assert.ok(digest.includes(__test.TIDE_DIGEST_HEADER || '[潮汐压缩 · TIDE-COMPACT · 确定性检查点]'));
+  assert.ok(digest.includes('已完成/已验证进展'));
+  for (let generation = 2; generation <= 4; generation++) {
+    const checkpoint = {
+      eventAt(seq) {
+        return seq === generation * 10 ? { seq, type: 'user/message', data: { source: { kind: 'compact-checkpoint' }, message: { role: 'user', content: [{ type: 'text', text: `<compacted-summary>\n${digest}\n</compacted-summary>` }] } } } : undefined;
+      },
+    };
+    const repeat = __test.extractMemoryAnchors(checkpoint, [generation * 10]);
+    assert.equal(repeat.counts.checkpoints, 1);
+    for (const key of ['instructions', 'decisions', 'completed', 'openLoops', 'artifacts', 'commands', 'errors']) {
+      assert.equal(repeat[key].length, 0, `Tide digest must add no ${key}`);
+    }
+    ledger = __test.mergeMemoryLedger(ledger, repeat, { at: generation, start: generation * 10, end: generation * 10 });
+    for (const key of ['instructions', 'decisions', 'completed', 'openLoops', 'artifacts', 'commands', 'errors']) {
+      assert.equal(ledger[key].length, baseCounts[key], `round-trip generation ${generation} keeps ${key} stable`);
+    }
+  }
+  const stored = JSON.stringify(ledger);
+  assert.ok(!stored.includes('潮汐记忆锚点') && !stored.includes('确定性检查点]'), 'no card headers in the ledger');
+  assert.ok(ledger.completed.every(item => !item.text.startsWith('[seq ')), 'no nested provenance prefixes');
+  assert.ok(ledger.completed.some(item => item.text.includes('已完成旧接口迁移')));
+  assert.ok(ledger.instructions.some(item => item.text.includes('禁止自动启动外部服务')));
+
+  const card = __test.renderMemoryAnchor(ledger, { maxChars: 5200, recallAvailable: true });
+  const modelSummary = {
+    seq: 50, type: 'user/message',
+    data: { source: { kind: 'compact-checkpoint' }, message: { role: 'user', content: [{ type: 'text', text: `<compacted-summary>\n上一张卡如下：\n${card}\n模型继续整理后新增：最终决定采用只读查询。\n</compacted-summary>` }] } },
+  };
+  const modelBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 50 ? modelSummary : undefined; } }, [50]);
+  assert.ok(modelBatch.decisions.some(item => item.text.includes('最终决定采用只读查询')), 'real new content after an embedded card is kept');
+  assert.equal(modelBatch.completed.some(item => item.text.includes('已完成旧接口迁移')), false, 'quoted card facts are not duplicated as new completions');
+  assert.equal(modelBatch.decisions.some(item => /潮汐记忆锚点|已完成\/已验证进展|用户曾明确提出的要求/.test(item.text)), false, 'quoted headings are stripped');
+  assert.equal(modelBatch.openLoops.length, 0, 'card footer is not mistaken for new open work');
+
+  const assistantQuote = {
+    seq: 51, type: 'assistant/message',
+    data: { message: { role: 'assistant', content: [{ type: 'text', text: `旧摘要是：\n${card}\n我已核对上述线索。` }] } },
+  };
+  const assistantBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 51 ? assistantQuote : undefined; } }, [51]);
+  assert.equal(assistantBatch.completed.length, 0);
+  assert.equal(assistantBatch.openLoops.length, 0);
+  assert.equal(assistantBatch.decisions.some(item => /潮汐记忆锚点|已完成\/已验证进展|工作文件\/路径线索/.test(item.text)), false);
+
+  // A model summary may retain only a few body lines of a delta, without its
+  // header/footer. None of those lines may turn into new memory on the next
+  // fold (especially a closure line becoming a fresh open loop).
+  const bodyOnly = [
+    '本次增量关闭的旧线索（相对此前可见锚点；完整记录仍在原文）',
+    '- [已关闭 · 原未完成线索 seq 5] 后续直接完成 seq 30 已确认：下一步还要写文档',
+    '- [相对此前已显示状态] 另有 2 条旧未完成线索已被后续直接完成证据关闭。',
+    '此前可见锚点（G1）仍在上下文时，本卡只补它们尚未展示或状态已更新的线索。',
+    '若那些旧卡已被折叠，以本卡、较新消息、当前任务和实际工具结果为准。',
+  ].join('\n');
+  const bodyOnlyBatch = __test.extractMemoryAnchors({
+    eventAt(seq) {
+      return seq === 52 ? { seq: 52, type: 'user/message', data: { source: { kind: 'compact-checkpoint' }, message: { role: 'user', content: [{ type: 'text', text: `<compacted-summary>\n${bodyOnly}\n</compacted-summary>` }] } } } : undefined;
+    },
+  }, [52]);
+  for (const key of ['instructions', 'decisions', 'completed', 'openLoops', 'artifacts', 'commands', 'errors']) {
+    assert.equal(bodyOnlyBatch[key].length, 0, `a partial delta body must not self-feed ${key}`);
+  }
+  const bodyOnlyAssistant = __test.extractMemoryAnchors({
+    eventAt(seq) {
+      return seq === 53 ? { seq: 53, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: bodyOnly }] } } } : undefined;
+    },
+  }, [53]);
+  assert.equal(bodyOnlyAssistant.openLoops.length + bodyOnlyAssistant.decisions.length + bodyOnlyAssistant.completed.length, 0);
+});
+
+await test('v1.2 evidence time and source trust survive restatements; stale todo and confirmation wording are handled conservatively', () => {
+  const base = {
+    events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+    instructions: [], decisions: [], completed: [], openLoops: [], artifacts: [], commands: [], errors: [], todos: null,
+  };
+  let ledger = __test.mergeMemoryLedger(__test.emptyMemoryLedger('evidence-time'), {
+    ...base, completed: [{ seq: 2, text: '写文档已完成', weight: 7, source: 'tool' }],
+  }, { at: 1, start: 2, end: 2 });
+  ledger = __test.mergeMemoryLedger(ledger, {
+    ...base, openLoops: [{ seq: 5, text: '下一步还要写文档', weight: 2, source: 'assistant' }],
+  }, { at: 2, start: 5, end: 5 });
+  ledger = __test.mergeMemoryLedger(ledger, {
+    ...base, completed: [{ seq: 10, text: '写文档已完成', weight: 3, source: 'checkpoint' }],
+  }, { at: 3, start: 10, end: 10 });
+  assert.equal(ledger.openLoops.length, 1, 'a later checkpoint restatement cannot close a newly opened loop');
+  assert.equal(ledger.resolvedLoops, 0);
+  assert.equal(ledger.completed.length, 1);
+  assert.deepEqual([ledger.completed[0].seq, ledger.completed[0].source, ledger.completed[0].firstSeq, ledger.completed[0].lastDirectSeq, ledger.completed[0].lastSeq], [2, 'tool', 2, 2, 10]);
+  ledger = __test.mergeMemoryLedger(ledger, {
+    ...base, completed: [{ seq: 15, text: '写文档已完成', weight: 3, source: 'assistant' }],
+  }, { at: 4, start: 15, end: 15 });
+  assert.equal(ledger.openLoops.length, 0, 'a genuinely later direct completion still closes the loop');
+  assert.equal(ledger.resolvedLoops, 1);
+  assert.equal(ledger.completed[0].seq, 2, 'display evidence remains the stronger tool source');
+  assert.equal(ledger.completed[0].lastDirectSeq, 15);
+
+  const confirm = __test.extractMemoryAnchors({
+    eventAt(seq) {
+      return seq === 1 ? { seq: 1, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '已确认发布 v1.1 方案。' }] } } } : undefined;
+    },
+  }, [1]);
+  assert.equal(confirm.completed.length, 0, 'confirming a plan is not evidence that the plan ran');
+  assert.ok(confirm.decisions.some(item => item.text.includes('已确认发布')));
+
+  const longStatement = `${'背景说明'.repeat(140)}最终发布脚本已经发布成功并通过全部测试。`;
+  const longBatch = __test.extractMemoryAnchors({
+    eventAt(seq) {
+      return seq === 1 ? { seq: 1, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: longStatement }] } } } : undefined;
+    },
+  }, [1]);
+  assert.ok(longBatch.completed.some(item => item.text.includes('发布成功')), 'classification sees the full sentence before storage clipping');
+
+  const todoLedger = {
+    version: 1, sessionId: 'todo-reconcile', updatedAt: 1, folds: 1, events: 2,
+    instructions: [], decisions: [], openLoops: [], artifacts: [], commands: [], errors: [], toolCounts: {},
+    completed: [
+      { seq: 3, text: '写报告已完成', weight: 5, source: 'assistant', firstSeq: 3, lastSeq: 3, lastDirectSeq: 3 },
+      { seq: 10, text: '写文档已完成', weight: 5, source: 'assistant', firstSeq: 10, lastSeq: 10, lastDirectSeq: 10 },
+    ],
+    todos: { seq: 5, todos: [{ content: '写文档', status: 'pending' }, { content: '写报告', status: 'pending' }] },
+  };
+  const todoBase = { ...todoLedger, completed: todoLedger.completed.filter(item => item.seq !== 10) };
+  const todoCovered = new Set();
+  __test.renderMemoryAnchor(todoBase, { maxChars: 5200, recallAvailable: true, manifest: todoCovered });
+  const todoCard = __test.renderMemoryAnchor(todoLedger, { maxChars: 5200, recallAvailable: true });
+  assert.ok(todoCard.includes('待核对·后续有完成线索 seq 10') && todoCard.includes('写文档'), 'later direct completion is shown as a reconciliation hint');
+  assert.ok(todoCard.includes('[待办 · seq 5] 写报告'), 'an earlier completion does not mark a later pending todo as superseded');
+  assert.ok(todoCard.includes('[seq 10 · 助手自述未独立验证] 写文档已完成'));
+  const todoDelta = __test.renderMemoryAnchor(todoLedger, { maxChars: 5200, recallAvailable: true, coveredKeys: todoCovered, visibleGenerations: [1], manifest: new Set() });
+  assert.ok(todoDelta.includes('待核对·后续有完成线索 seq 10'), 'delta re-renders an already shown todo when its reconciliation status changes');
+  assert.ok(todoDelta.includes('写文档已完成'), 'delta includes the new direct completion as well');
+
+  let reopen = __test.mergeMemoryLedger(__test.emptyMemoryLedger('reopen'), {
+    ...base, openLoops: [{ seq: 2, text: '下一步还要写文档', weight: 2, source: 'assistant' }],
+  }, { at: 1, start: 2, end: 2 });
+  const firstCoverage = new Set();
+  __test.renderMemoryAnchor(reopen, { maxChars: 5200, manifest: firstCoverage });
+  assert.ok([...firstCoverage].some(key => key.startsWith('loop:assistant:2:')));
+  reopen = __test.mergeMemoryLedger(reopen, {
+    ...base, completed: [{ seq: 15, text: '写文档已完成', weight: 5, source: 'assistant' }],
+  }, { at: 2, start: 15, end: 15 });
+  const closeCoverage = new Set();
+  const closeDelta = __test.renderMemoryAnchor(reopen, { maxChars: 5200, coveredKeys: firstCoverage, visibleGenerations: [1], manifest: closeCoverage });
+  assert.ok(closeDelta.includes('已关闭 · 原未完成线索 seq 2') && closeDelta.includes('下一步还要写文档'), 'delta names the exact loop that was closed');
+  const cumulative1 = new Set([...firstCoverage, ...closeCoverage]);
+  reopen = __test.mergeMemoryLedger(reopen, {
+    ...base, openLoops: [{ seq: 20, text: '下一步还要写文档', weight: 2, source: 'assistant' }],
+  }, { at: 3, start: 20, end: 20 });
+  const reopenCoverage = new Set();
+  const reopenDelta = __test.renderMemoryAnchor(reopen, { maxChars: 5200, coveredKeys: cumulative1, visibleGenerations: [1, 2], manifest: reopenCoverage });
+  assert.ok(reopenDelta.includes('下一步还要写文档'), 'a reopened loop with identical wording is a new occurrence and must be re-sent');
+  assert.ok(reopenDelta.includes('· G4】') || reopenDelta.includes('· G3】'), 'reopened loop appears in a later delta generation');
+  const cumulative2 = new Set([...cumulative1, ...reopenCoverage]);
+  reopen = __test.mergeMemoryLedger(reopen, {
+    ...base, completed: [{ seq: 25, text: '写文档已完成', weight: 5, source: 'assistant' }],
+  }, { at: 4, start: 25, end: 25 });
+  const closeAgainDelta = __test.renderMemoryAnchor(reopen, { maxChars: 5200, coveredKeys: cumulative2, visibleGenerations: [1, 2, 3], manifest: new Set() });
+  assert.ok(closeAgainDelta.includes('写文档已完成') && closeAgainDelta.includes('原未完成线索 seq 20'), 're-completing the same wording closes the new loop and is sent as a new occurrence');
+
+  // Two closures in one fold, but a tight delta can show only one. Coverage
+  // must follow rendered closure keys, never resolvedLoops count progress.
+  let multi = __test.mergeMemoryLedger(__test.emptyMemoryLedger('multi-close'), {
+    ...base,
+    openLoops: [
+      { seq: 2, text: '下一步还要写文档', weight: 2, source: 'assistant' },
+      { seq: 3, text: '下一步还要写报告', weight: 2, source: 'assistant' },
+    ],
+  }, { at: 1, start: 2, end: 3 });
+  const multiFull = new Set();
+  __test.renderMemoryAnchor(multi, { maxChars: 5200, manifest: multiFull });
+  multi = __test.mergeMemoryLedger(multi, {
+    ...base,
+    completed: [
+      { seq: 30, text: '写文档已完成', weight: 5, source: 'assistant' },
+      { seq: 31, text: '写报告已完成', weight: 5, source: 'assistant' },
+    ],
+  }, { at: 2, start: 30, end: 31 });
+  const partialClosures = new Set();
+  const firstClosureDelta = __test.renderMemoryAnchor(multi, { maxChars: 600, coveredKeys: multiFull, visibleGenerations: [1], manifest: partialClosures });
+  const shownClosures = [...partialClosures].filter(key => key.startsWith('closure:'));
+  assert.ok(shownClosures.length < 2, 'tight delta cannot fully show both closure lines');
+  const closureCovered = new Set([...multiFull, ...partialClosures]);
+  const secondClosureDelta = __test.renderMemoryAnchor(multi, { maxChars: 5200, coveredKeys: closureCovered, visibleGenerations: [1, 2], manifest: new Set() });
+  const combinedClosures = `${firstClosureDelta}\n${secondClosureDelta}`;
+  assert.ok(combinedClosures.includes('原未完成线索 seq 2') && combinedClosures.includes('原未完成线索 seq 3'), 'closures omitted or truncated by the tight delta arrive later');
+
+  // Reversing a decision/constraint and later restating the original directly
+  // must be a new occurrence in the delta, not hidden by the old covered key.
+  let rev = __test.mergeMemoryLedger(__test.emptyMemoryLedger('reversal'), {
+    ...base,
+    instructions: [{ seq: 1, text: '必须使用部署方案A', weight: 4, source: 'user-constraint' }],
+    decisions: [{ seq: 1, text: '最终决定使用部署方案A', weight: 4, source: 'assistant' }],
+  }, { at: 1, start: 1, end: 1 });
+  const revCovered1 = new Set();
+  __test.renderMemoryAnchor(rev, { maxChars: 5200, manifest: revCovered1 });
+  rev = __test.mergeMemoryLedger(rev, {
+    ...base,
+    instructions: [{ seq: 10, text: '必须改用部署方案B', weight: 4, source: 'user-constraint' }],
+    decisions: [{ seq: 10, text: '最终决定改用部署方案B', weight: 4, source: 'assistant' }],
+  }, { at: 2, start: 10, end: 10 });
+  const revDelta1 = new Set();
+  const revText1 = __test.renderMemoryAnchor(rev, { maxChars: 5200, coveredKeys: revCovered1, visibleGenerations: [1], manifest: revDelta1 });
+  assert.ok(revText1.includes('必须改用部署方案B') && revText1.includes('最终决定改用部署方案B'));
+  const revCovered2 = new Set([...revCovered1, ...revDelta1]);
+  rev = __test.mergeMemoryLedger(rev, {
+    ...base,
+    instructions: [{ seq: 20, text: '必须使用部署方案A', weight: 4, source: 'user-constraint' }],
+    decisions: [{ seq: 20, text: '最终决定使用部署方案A', weight: 4, source: 'assistant' }],
+  }, { at: 3, start: 20, end: 20 });
+  const revText2 = __test.renderMemoryAnchor(rev, { maxChars: 5200, coveredKeys: revCovered2, visibleGenerations: [1, 2], manifest: new Set() });
+  assert.ok(revText2.includes('必须使用部署方案A') && revText2.includes('最终决定使用部署方案A'), 'directly restating the original after a reversal re-enters the delta');
+
+  const longText = `${'必须保留超长约束'.repeat(90)}。`;
+  const longKeyLedger = {
+    version: 1, sessionId: 'long-key', folds: 1, events: 1,
+    instructions: [{ seq: 1, text: longText, weight: 4, source: 'user-constraint', firstSeq: 1, lastSeq: 1, lastDirectSeq: 1 }],
+    decisions: [], completed: [], openLoops: [], closedLoops: [], artifacts: [], commands: [], errors: [], todos: null,
+  };
+  const longCovered = new Set();
+  __test.renderMemoryAnchor(longKeyLedger, { maxChars: 12000, manifest: longCovered });
+  assert.ok(longCovered.size > 0 && [...longCovered].every(key => key.length < 160), 'coverage keys are fixed-size fingerprints, not clipped raw text');
+  assert.equal(__test.renderMemoryAnchor(longKeyLedger, { maxChars: 12000, coveredKeys: longCovered, visibleGenerations: [1], manifest: new Set() }), '', 'a long constraint is not resent on every delta due to key truncation');
+});
+
+await test('v1.2 tight cards truncate long lines while retaining the first constraint and completed milestone', () => {
+  const ledger = {
+    version: 1, sessionId: 'tight-v12', folds: 3, events: 20,
+    instructions: [{ seq: 1, text: `必须保留这条长约束${'边界条件'.repeat(50)}`, weight: 4, firstSeq: 1, lastSeq: 1, lastDirectSeq: 1 }],
+    completed: [{ seq: 2, text: `已完成关键发布${'并核对哈希'.repeat(40)}`, source: 'tool', weight: 7, firstSeq: 2, lastSeq: 2, lastDirectSeq: 2 }],
+    decisions: [{ seq: 3, text: `最终决定保留账本${'说明'.repeat(50)}`, source: 'assistant', weight: 4, firstSeq: 3, lastSeq: 3, lastDirectSeq: 3 }],
+    openLoops: [{ seq: 4, text: `下一步还要复查${'边界'.repeat(50)}`, source: 'assistant', weight: 3, firstSeq: 4, lastSeq: 4, lastDirectSeq: 4 }],
+    artifacts: [{ seq: 5, tool: 'apply_patch', path: `D:/proj/${'nested/'.repeat(30)}file.js`, action: 'update' }],
+    commands: [{ seq: 6, tool: 'ops_bash', text: `node test/${'long/'.repeat(30)}selftest.mjs` }],
+    errors: [{ seq: 7, text: `Error: ${'stack/'.repeat(30)}failed`, weight: 2 }],
+    todos: { seq: 8, todos: [{ content: `继续检查${'细节'.repeat(40)}`, status: 'pending' }] },
+  };
+  for (const maxChars of [600, 800, 1200]) {
+    const card = __test.renderMemoryAnchor(ledger, { maxChars, recallAvailable: true });
+    assert.ok(card.length <= maxChars, `tight card ${card.length} > ${maxChars}`);
+    assert.ok(card.endsWith('不要猜测或重复已做过的工作。'));
+    assert.ok(card.includes('必须保留这条长约束'), `constraint visible at ${maxChars}: ${card.slice(0, 500)}`);
+    assert.ok(card.includes('已完成关键发布'), `completion visible at ${maxChars}: ${card.slice(0, 500)}`);
+    assert.ok(card.includes('已完成/已验证进展') && card.includes('用户曾明确提出的要求'));
+    const lines = card.split('\n');
+    const titles = ['模型自报待办快照', '已完成/已验证进展', '用户曾明确提出的要求', '旧助手自述/前序记录', '旧自述里的未完成', '工作文件/路径线索', '关键命令线索', '失败/异常线索'];
+    for (let i = 0; i < lines.length; i++) {
+      if (!titles.some(prefix => lines[i].startsWith(prefix))) continue;
+      assert.ok(lines[i + 1]?.startsWith('- '), `section title without item: ${lines[i]}`);
+    }
+  }
+  const partial = {
+    ...ledger,
+    instructions: [{ ...ledger.instructions[0], text: '必须保留约束' }],
+    completed: [{ ...ledger.completed[0], text: '已完成关键发布' }],
+    decisions: [{ ...ledger.decisions[0], text: '最终决定保留账本' }],
+  };
+  const covered = new Set();
+  __test.renderMemoryAnchor(partial, { maxChars: 800, recallAvailable: true, manifest: covered });
+  assert.ok(covered.size >= 2 && covered.size < 7, `tight full card records only complete rendered keys: ${covered.size}`);
+  const deltaManifest = new Set();
+  const missed = __test.renderMemoryAnchor(partial, { maxChars: 5200, recallAvailable: true, coveredKeys: covered, visibleGenerations: [1], manifest: deltaManifest });
+  assert.ok(missed.includes('此前可见锚点（G1）'));
+  assert.ok(missed.includes('工作文件/路径线索') || missed.includes('关键命令线索'), 'items omitted by the tight full card still arrive later even with older seqs');
+  assert.ok(deltaManifest.size > 0);
+});
+
 await test('v0.6 recall reads original history read-only: exact seq, literal keywords, tool args/results, case and miss honesty', async () => {
   const { s, seqs } = memoryFixture();
   const exact = await __test.recallSessionHistory(s, { seq: seqs[0], max_chars: 5000 });
@@ -2073,7 +2351,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.1.0');
+    assert.equal(status.version, '1.2.0');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);
@@ -2260,6 +2538,37 @@ await test('v0.6 untrusted evidence is markup-neutralised and redacted; provenan
   assert.equal(tinySeq.ok, true); assert.ok(tinySeq.text.length <= 200, `seq max_chars=200 got ${tinySeq.text.length}`);
   const tinyQuery = await __test.recallSessionHistory(recallSession, { query: 'NEEDLE_UNIQUE', limit: 10, max_chars: 200 });
   assert.equal(tinyQuery.ok, true); assert.ok(tinyQuery.text.length <= 200, `query max_chars=200 got ${tinyQuery.text.length}`);
+  const honestTiny = await __test.recallSessionHistory(recallSession, { query: 'a', limit: 10, max_chars: 200 });
+  assert.equal(honestTiny.ok, true); assert.ok(honestTiny.text.length <= 200);
+  const shownTiny = Number((/显示\s*(\d+)/.exec(honestTiny.text) || [])[1]);
+  assert.ok(shownTiny >= 1 && shownTiny <= honestTiny.matchCount, `header must report only displayed hits: ${honestTiny.text}`);
+  assert.equal((honestTiny.text.match(/^\[seq /gm) || []).length, shownTiny, 'displayed line count matches the honest header');
+
+  const zeroEvent = { seq: 0, time: 1, type: 'user/message', data: { source: { kind: 'user' }, message: { id: 'u-zero', role: 'user', content: [{ type: 'text', text: '零号事件必须能按 seq 0 召回。' }] } } };
+  const zeroSession = { events: new Map([[0, zeroEvent]]), eventAt(seq) { return seq === 0 ? zeroEvent : undefined; }, seq: 1, surface: { nodes: [] } };
+  const zeroHit = await __test.recallSessionHistory(zeroSession, { seq: 0, max_chars: 500 });
+  assert.equal(zeroHit.ok, true, `seq 0 is valid on rc.5 sessions: ${zeroHit.text}`);
+  assert.ok(zeroHit.text.includes('零号事件'));
+
+  const fakeNpm = 'npm_FAKEFAKE0123456789ABCDEFGHIJKLMNOP';
+  const secretEvent = { seq: 2, time: 2, type: 'user/message', data: { source: { kind: 'user' }, message: { id: 'u-secret', role: 'user', content: [{ type: 'text', text: `发布用的令牌是 ${fakeNpm} ，这是原文。` }] } } };
+  const secretSession = { events: new Map([[2, secretEvent]]), eventAt(seq) { return seq === 2 ? secretEvent : undefined; }, seq: 3, surface: { nodes: [] } };
+  const secretQuery = await __test.recallSessionHistory(secretSession, { query: '发布用的令牌', max_chars: 1000 });
+  assert.equal(secretQuery.ok, true);
+  assert.ok(!secretQuery.text.includes(fakeNpm) && secretQuery.text.includes('[已脱敏]'), 'query snippets redact credential-shaped values');
+  const secretSeq = await __test.recallSessionHistory(secretSession, { seq: 2, max_chars: 1000 });
+  assert.ok(!secretSeq.text.includes(fakeNpm) && secretSeq.text.includes('[已脱敏]'), 'exact event reads redact credential-shaped values too');
+  const bearerToken = `${'A'.repeat(350)}ZZEND${'B'.repeat(350)}`;
+  const pemBody = 'M'.repeat(600);
+  const longSecretEvent = { seq: 3, time: 3, type: 'user/message', data: { source: { kind: 'user' }, message: { id: 'u-longsecret', role: 'user', content: [{ type: 'text', text: `请求头到这里：Authorization: Bearer ${bearerToken}\n-----BEGIN PRIVATE KEY-----\n${pemBody}\n-----END PRIVATE KEY-----\n之后是普通记录。` }] } } };
+  const longSecretSession = { events: new Map([[3, longSecretEvent]]), eventAt(seq) { return seq === 3 ? longSecretEvent : undefined; }, seq: 4, surface: { nodes: [] } };
+  const bearerHit = await __test.recallSessionHistory(longSecretSession, { query: 'ZZEND', max_chars: 1000 });
+  assert.equal(bearerHit.ok, true);
+  assert.ok(!bearerHit.text.includes('AAAA') && !bearerHit.text.includes('ZZEND') && !bearerHit.text.includes('BBBB'), 'a snippet starting inside a long Bearer token must not leak its tail');
+  assert.ok(bearerHit.text.includes('[已脱敏]'));
+  const pemHit = await __test.recallSessionHistory(longSecretSession, { query: 'MMMM', max_chars: 1000 });
+  assert.equal(pemHit.ok, true);
+  assert.ok(!pemHit.text.includes('MMMM') && !pemHit.text.includes('PRIVATE KEY'), 'a query inside a PEM body must not return a middle slice of the key');
 
   const echoEvents = new Map([
     [1, { seq: 1, type: 'assistant/message', data: { message: { id: 'rr-call', role: 'assistant', content: [{ type: 'tool-call', id: 'recall-call-1', name: 'tide_recall', arguments: '{"query":"SELF_ECHO_UNIQUE"}' }] } } }],
@@ -2444,13 +2753,94 @@ await test('v0.7 new session backfill is bounded to latest 8 native commits; lat
     assert.equal((await runPreDecision(h)).messages.length, 0);
     appendNativeCompaction(h, { id: 'historic-11', seqs: [2, 3], time: Date.now() + 5, replace: false });
     const next = await runPreDecision(h);
-    assert.equal(next.messages.length, 0, 'G8 still visible, so no second full cumulative G9 card is stacked beside it');
+    assert.equal(next.messages.length, 0, 'G8 still visible and the repeated facts add no new lines, so no duplicate delta is stacked');
     st = readStatus(h).sessions[0];
     assert.equal(st.memory.folds, 9);
     assert.equal(st.memory.events, 18);
     assert.equal(st.memory.lastFold.compactionId, 'historic-11');
-    const deferred = readAuditEvents(h).find(e => e.type === 'memory-handoff-deferred' && e.reason === 'older-anchor-still-visible');
+    const deferred = readAuditEvents(h).find(e => e.type === 'memory-handoff-deferred' && e.reason === 'no-new-lines-since-visible-anchor');
     assert.ok(deferred && deferred.generation === 9 && deferred.activeGeneration === 8);
+  } catch (error) { console.error(readStatus(h)?.sessions?.[0]); throw error; } finally { try { h.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+await test('v1.2 a visible G card receives compact deltas for later folds, chains after admission, and falls back to a full card once folded', async () => {
+  const h = makeHarness({ tokens: Array(15).fill(100), types: alternating(15) });
+  try {
+    h.session.events.get(2).data.source = { kind: 'user' };
+    h.session.events.get(2).data.content = [{ type: 'text', text: '硬性约束：保留旧阶段的原始日志。' }];
+    h.session.events.get(3).data.message.content = [{ type: 'text', text: '已完成旧阶段并通过全部测试。' }];
+    h.session.events.get(4).data.source = { kind: 'user' };
+    h.session.events.get(4).data.content = [{ type: 'text', text: '硬性约束：后续必须保留蓝鲸标记。' }];
+    h.session.events.get(5).data.message.content = [{ type: 'text', text: '已完成第二阶段并通过全部测试。' }];
+    h.session.events.get(6).data.source = { kind: 'user' };
+    h.session.events.get(6).data.content = [{ type: 'text', text: '硬性约束：第三阶段保留海豚标记。' }];
+    h.session.events.get(7).data.message.content = [{ type: 'text', text: '已完成第三阶段并通过全部测试。' }];
+
+    appendNativeCompaction(h, { id: 'v12-a', seqs: [2, 3], time: Date.now() - 500, replace: false });
+    const first = await runPreDecision(h);
+    assert.equal(first.messages.length, 1);
+    const full = first.messages[0];
+    assert.equal(full.source.form, 'snapshot');
+    assert.ok(full.content[0].text.includes('· G1】') && full.content[0].text.includes('已完成旧阶段'));
+    h.session.append('user/message', full);
+    let st = readStatus(h).sessions[0];
+    assert.equal(st.memory.folds, 1);
+    let disk = JSON.parse(fs.readFileSync(path.join(h.dir, 'memory', fs.readdirSync(path.join(h.dir, 'memory'))[0]), 'utf8'));
+    assert.ok(disk.handoffMarks['1'] && disk.handoffMarks['1'].throughSeq >= 3);
+    const g1Coverage = disk.handoffMarks['1'].shown;
+
+    appendNativeCompaction(h, { id: 'v12-b', seqs: [4, 5], time: Date.now() + 5, replace: false });
+    const second = await runPreDecision(h);
+    assert.equal(second.messages.length, 1, 'the visible G1 card does not suppress genuinely new information');
+    const delta2 = second.messages[0];
+    assert.equal(delta2.source.form, 'snapshot', 'delta remains a DSH context snapshot; Tide metadata stays in source fields');
+    assert.equal(delta2.source.delta, true);
+    const text2 = delta2.content[0].text;
+    assert.ok(text2.includes('潮汐记忆锚点增量') && text2.includes('· G2】'));
+    assert.ok(text2.includes('蓝鲸标记') && text2.includes('已完成第二阶段'));
+    assert.ok(!text2.includes('旧阶段的原始日志') && !text2.includes('已完成旧阶段'), 'unchanged baseline facts are not repeated in the delta');
+    assert.ok(text2.includes('此前可见锚点（G1）'));
+    assert.ok(text2.length <= 5200);
+    const echoedDelta = __test.extractMemoryAnchors({
+      eventAt(seq) {
+        return seq === 99 ? { seq: 99, type: 'user/message', data: { source: { kind: 'compact-checkpoint' }, message: { role: 'user', content: [{ type: 'text', text: `<compacted-summary>\n${text2}\n</compacted-summary>` }] } } } : undefined;
+      },
+    }, [99]);
+    for (const key of ['instructions', 'decisions', 'completed', 'openLoops', 'artifacts', 'commands', 'errors']) {
+      assert.equal(echoedDelta[key].length, 0, `delta headers/body must not self-feed ${key}`);
+    }
+    h.session.append('user/message', delta2);
+    assert.equal((await runPreDecision(h)).messages.length, 0, 'once the delta is visible, the current generation is not reattached');
+    st = readStatus(h).sessions[0];
+    assert.equal(st.memory.folds, 2);
+    assert.equal(st.memoryDelivery.delta, true);
+    disk = JSON.parse(fs.readFileSync(path.join(h.dir, 'memory', fs.readdirSync(path.join(h.dir, 'memory'))[0]), 'utf8'));
+    assert.ok(disk.handoffMarks['2']);
+    assert.ok(g1Coverage.length > 0 && g1Coverage.every(key => disk.handoffMarks['2'].shown.includes(key)), 'G2 mark inherits all G1 coverage as a cumulative baseline');
+    assert.ok(disk.handoffMarks['2'].shown.length > g1Coverage.length);
+    const withoutG1 = __test.renderMemoryAnchor(disk, {
+      maxChars: 5200, recallAvailable: true, coveredKeys: new Set(disk.handoffMarks['2'].shown),
+      visibleGenerations: [2], manifest: new Set(),
+    });
+    assert.equal(withoutG1, '', 'after G1 is folded away, G2 alone still covers the baseline and produces no duplicate delta');
+
+    appendNativeCompaction(h, { id: 'v12-c', seqs: [6, 7], time: Date.now() + 10, replace: false });
+    const third = await runPreDecision(h);
+    assert.equal(third.messages.length, 1, 'a second delta can chain after G2 because G2 was admitted and marked');
+    const delta3 = third.messages[0];
+    assert.equal(delta3.source.form, 'snapshot');
+    assert.equal(delta3.source.delta, true);
+    const text3 = delta3.content[0].text;
+    assert.ok(text3.includes('· G3】') && text3.includes('此前可见锚点（G1/G2）'));
+    assert.ok(!text3.includes('G2 卡中可见'), 'a delta is never described as the complete baseline');
+    assert.ok(text3.includes('海豚标记') && text3.includes('已完成第三阶段'));
+    assert.ok(!text3.includes('蓝鲸标记') && !text3.includes('已完成第二阶段'), 'previous delta facts are not repeated');
+    h.session.append('user/message', delta3);
+    assert.equal((await runPreDecision(h)).messages.length, 0);
+    st = readStatus(h).sessions[0];
+    assert.equal(st.memory.folds, 3);
+    const events = readAuditEvents(h).filter(e => e.type === 'memory-handoff-attached');
+    assert.deepEqual(events.map(e => [e.generation, e.delta, e.baselineGenerations ?? []]), [[1, false, []], [2, true, [1]], [3, true, [1, 2]]]);
   } catch (error) { console.error(readStatus(h)?.sessions?.[0]); throw error; } finally { try { h.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
 

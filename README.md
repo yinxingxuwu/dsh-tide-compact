@@ -18,6 +18,7 @@
 - **`/tide` 手动触发**：`/tide`、`/tide light`、`/tide standard`、`/tide deep` 会排队一次压缩尝试，在会话下一次可执行的模型步骤前运行，不会额外唤醒空闲会话。
 - **工作记忆与原文召回**：成功压缩后会记录一份有界的工作记忆锚点，供后续步骤参考。只读工具 `tide_recall` 可按关键词、路径、标识符搜索原始追加日志，或按 `seq` 读取原始事件。
 - **完成后不丢账（v1.1）**：压缩后的锚点新增“已完成/已验证进展”独立栏，优先保留已发布、已修复、已验证、已写入等完成事实，不再让它们和普通旁白争抢决策栏。助手的完成陈述、待办工具里 `completed` 的任务、旧工具输出里明确的通过/发布线索会分开记录；后续完成证据会关闭同主题的旧“未完成”线索；升级后旧账本会自动迁移已有完成句和待办历史，不需要重建会话。
+- **旧卡可叠增量，但不重复灌账（v1.2）**：折叠进来的 Tide 检查点、完整记忆卡和增量卡不会再被自己当成新事实二次抽取。旧卡仍可见时只补“尚未完整显示或状态已更新”的条目；覆盖按实际渲染指纹累计，紧预算漏掉的条目、重开的同句待办、再次完成和具体关闭的旧待办都不会被水位永久压掉。`tide_recall` 支持 rc.5 的 `seq 0`，按实际容量如实显示命中数，并在截取片段前脱敏整段凭据形态。
 
 ### 适合谁
 
@@ -49,7 +50,7 @@ dsh plugin --profile web add github:yinxingxuwu/dsh-tide-compact
 - 单张记忆锚点默认上限 `memoryAnchorChars: 5200`（可在 800–12000 间调整），仍须按真实消息权重计费后低于硬限制；完成线索来自助手、待办或工具的自报，卡片会明确标注“非独立证明”，使用前应结合当前文件和最新工具结果核对。
 - 确定性摘录是基于结构和模式的兜底，不等同于语义理解，也不是无损摘要；原始追加日志仍是最终底账。
 - Tide 依赖 DSH 的压缩接口，当前公开发布只声明并验证了 `0.4.0-rc.1`；升级宿主后需要同步更新插件。
-- 记忆中的常见凭据形态会脱敏，但不能保证识别所有秘密，请把数据目录视为敏感数据。
+- 记忆和 `tide_recall` 返回中的常见凭据形态会脱敏，但不能保证识别所有秘密，请把数据目录视为敏感数据。
 
 ---
 
@@ -91,6 +92,14 @@ original append-only session history.
   pass/publish evidence separately, resolves matching stale open loops, and
   migrates legacy ledgers automatically. The default anchor budget is 5,200
   characters.
+- **Idempotent cards and incremental handoff (v1.2)** — Tide's own digests,
+  full cards and delta cards are never re-ingested. A visible older card gets
+  a compact delta containing only items not completely rendered or whose state
+  changed; coverage is cumulative across visible cards and is tracked by
+  rendered item fingerprints, not a seq watermark. Reopened loops, repeated
+  completions, reversed-then-restated decisions/constraints, specific loop
+  closures and tight-budget omissions remain deliverable. `tide_recall` accepts `seq: 0`, reports an honest displayed-hit
+  count, and redacts credential-shaped values before snippet extraction.
 
 ## Requirements
 

@@ -1,4 +1,4 @@
-// dsh-tide-compact — memory half (v1.1.0)
+// dsh-tide-compact — memory half (v1.2.0)
 //
 // Two deliberately separate ideas:
 //   1. A bounded, derived memory anchor distilled from committed compactions.
@@ -17,6 +17,7 @@
 export const MEMORY_VERSION = 1;
 export const RECALL_TOOL_NAME = 'tide_recall';
 export const MEMORY_HEADER = '[潮汐记忆锚点 · TIDE-COMPACT · MEMORY-ANCHOR]';
+export const TIDE_DIGEST_HEADER = '[潮汐压缩 · TIDE-COMPACT · 确定性检查点]';
 export const MAX_RECALL_EVENT_CHARS = 200_000;
 export const MAX_TRACKED_COMPACTIONS = 256;
 
@@ -25,6 +26,7 @@ const LIMITS = Object.freeze({
   decisions: 160,
   completed: 120,
   openLoops: 80,
+  closedLoops: 80,
   artifacts: 160,
   commands: 100,
   errors: 60,
@@ -38,7 +40,7 @@ const ERROR_RE = /(error\b|\bfailed\b|\bfailure\b|\bexception\b|\btimed? ?out\b|
 const ZERO_ERRORS_RE = /(?:\b0|\bno)\s+(?:\w+\s+){0,2}(?:errors?|failures?|failed|problems?)\b|\b(?:errors?|failures?|failed)\s*[:=]\s*0\b/i;
 // Explicit result phrasing only. Bare "通过" is often "through/by", and bare
 // "修复" can be a plan ("需要修复"), so neither is evidence that work landed.
-const DONE_RESULT_RE = /(已完成|完成了|做完了|搞定了|改好了|修好了|写好了|跑通了|跑过了|改掉了|修掉了|加上了|补上了|装好了|建好了|保存好了|生成好了|安装好了|部署好了|清理好了|发布好了|发布成功|发布完成|已发布|已上线|上线了|已修复|修复了|修复完成|修复成功|已解决|解决了|解决完成|已提交|已推送|推送成功|已合并|合并成功|已上传|上传成功|已部署|已恢复|已删除|删除了|删掉了|已清理|清理完成|已实现|实现了|已写入|写入成功|已生成|已验证|验证通过|测试通过|回归通过|检查通过|通过(?:全部|所有)?(?:测试|回归|验收|检查)|全部通过|全部过了|全绿|全过|搞绿|已通过|已确认|确认了|已更新|更新好了|已安装|安装了|已创建|创建成功|已收藏|已记录|已压缩|已保存|已重启|重启成功|已启动|启动成功|completed successfully|successfully (?:completed|finished|fixed|resolved|implemented|deployed|published|uploaded|merged|verified)|(?:^|[.;]\s*)(?:completed|finished|fixed|resolved|implemented|deployed|published|uploaded|merged|verified|green|succeeded)\b)/i;
+const DONE_RESULT_RE = /(已完成|完成了|做完了|搞定了|改好了|修好了|写好了|跑通了|跑过了|改掉了|修掉了|加上了|补上了|装好了|建好了|保存好了|生成好了|安装好了|部署好了|清理好了|发布好了|发布成功|发布完成|已发布|已上线|上线了|已修复|修复了|修复完成|修复成功|已解决|解决了|解决完成|已提交|已推送|推送成功|已合并|合并成功|已上传|上传成功|已部署|已恢复|已删除|删除了|删掉了|已清理|清理完成|已实现|实现了|已写入|写入成功|已生成|已验证|验证通过|测试通过|回归通过|检查通过|通过(?:全部|所有)?(?:测试|回归|验收|检查)|全部通过|全部过了|全绿|全过|搞绿|已通过|已更新|更新好了|已安装|安装了|已创建|创建成功|已收藏|已记录|已压缩|已保存|已重启|重启成功|已启动|启动成功|completed successfully|successfully (?:completed|finished|fixed|resolved|implemented|deployed|published|uploaded|merged|verified)|(?:^|[.;]\s*)(?:completed|finished|fixed|resolved|implemented|deployed|published|uploaded|merged|verified|green|succeeded)\b)/i;
 const DURABLE_DONE_RE = /(发布|上线|推送|提交|合并|上传|部署|修复|解决|实现|写入|生成|删除|清理|迁移|重构|升级|安装|创建|验证通过|测试通过|回归通过|检查通过|全部通过|全绿|全过|published|deployed|released|fixed|resolved|implemented|uploaded|merged|verified)/i;
 // Completion is high-signal only when the sentence does not also describe a
 // plan, question, unmet condition or failure. These guards deliberately trade
@@ -56,6 +58,7 @@ const TOOL_SUCCESS_CS_RE = /\b[A-Z][A-Z0-9_]*_(?:SELFTEST_)?OK\b/;
 const TOOL_SUCCESS_RE = /(?:\b[1-9]\d*\s+(?:passed|tests?\s+passed|checks?\s+passed|assertions?\s+passed)\b|\bpassed\s*[:=]\s*[1-9]\d*\b|\b(?:tests?|checks?|suites?|selftest|smoke)\s*(?:OK|passed|green)\b|\ball\s+(?:tests?|checks?|suites?)\s+(?:passed|green|ok)\b|(?:^|[✅✔✓]\s*)Published package\b|^successfully\s+(?:published|built|compiled|installed|uploaded|pushed|deployed|verified)\b|^(?:build|compile|install|publish|upload|deploy|merge)\s+(?:succeeded|successful|completed)\b)/i;
 const TOOL_SUCCESS_EXACT_RE = /^(?:[✅✔✓]\s*)?(?:已发布|发布成功|上传成功|推送成功|合并成功|部署成功|构建成功|编译成功|安装成功|验证通过|测试通过|回归通过|检查通过|全部通过|全绿)[。.!！]?$/;
 const TOOL_PARTIAL_RE = /(尚未|未全部|未通过|未成功|没(?:有)?通过|并非|不是|仍有一项|还有一项|待复核|待确认|待补|\bnot\s+(?:all|yet|passed|complete|green)\b|\bpartial(?:ly)?\b|\bskipped\b|\bpending\b)/i;
+const SOURCE_TRUST = Object.freeze({ tool: 5, todo: 4, 'user-constraint': 4, user: 4, assistant: 3, checkpoint: 2, unknown: 1 });
 
 /** Source listings, grep hits and code excerpts are not execution evidence.
  * Reject line-number prefixes, code syntax and embedded template expressions. */
@@ -85,6 +88,21 @@ function cleanInline(text) {
   return finiteText(text).replace(/\s+/g, ' ').trim();
 }
 
+/** Fixed-size stable fingerprint for rendered-coverage manifests. Keys must
+ * stay short: clipping a long human-readable key at persistence time would
+ * make it never match again and resend the same old item forever. */
+function stableKeyHash(text) {
+  const s = finiteText(text);
+  let h1 = 2166136261 >>> 0;
+  let h2 = 0x9e3779b9 >>> 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 2246822519) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
 /** Redact common credential shapes before a derived copy is stored or shown.
  * Raw evidence remains reachable only through the original session log. */
 export function redactMemorySecrets(text) {
@@ -93,6 +111,9 @@ export function redactMemorySecrets(text) {
   s = s.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '‹私钥已脱敏›');
   s = s.replace(/\b(?:sk|rk|pk)[-_](?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}\b/gi, redacted);
   s = s.replace(/\b(?:ghp|gho|ghu|ghs|github_pat|xox[baprs])_[A-Za-z0-9_-]{8,}\b/g, redacted);
+  s = s.replace(/\bnpm_[A-Za-z0-9]{16,}\b/g, redacted);
+  s = s.replace(/\b(?:hf|glpat|dop_v1|pypi)[_-][A-Za-z0-9_-]{12,}\b/gi, redacted);
+  s = s.replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, redacted);
   s = s.replace(/\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b/g, redacted);
   s = s.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{8,}/gi, `$1 ${redacted}`);
   s = s.replace(/((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|auth(?:orization)?|client[_ -]?secret|secret|password|passwd|pwd|private[_ -]?key|cookie)\s*["']?\s*[:=]\s*["']?)(?!\[已脱敏\])[^\s"',;]{6,}/gi, `$1${redacted}`);
@@ -183,7 +204,10 @@ function statements(text) {
     const parts = line.split(/(?<=[。！？!?；;])/u).flatMap(part => part.split(/(?<=\.)\s+(?=[A-Z0-9`])/));
     for (const part of parts) {
       const clean = part.replace(/^\s*(?:[-*+>]|\d+[.)、])\s+/, '').trim();
-      if (clean.length >= 8) result.push(clipStored(clean, 520));
+      // Keep the full statement for classification; callers clip only when
+      // storing. Truncating before completion/constraint checks used to hide a
+      // decisive phrase in the middle of a long sentence.
+      if (clean.length >= 8) result.push(clean);
     }
   }
   return result;
@@ -317,16 +341,63 @@ function checkpointBody(text) {
   // then find the opening tag nearest before it. This also keeps old rc.5
   // checkpoints and tests with a single pair behaving exactly as before.
   const open = close >= 0 ? raw.lastIndexOf('<compacted-summary>', close) : raw.indexOf('<compacted-summary>');
-  if (open >= 0 && close > open) return raw.slice(open + '<compacted-summary>'.length, close).trim();
-  return raw.trim();
+  if (open >= 0 && close > open) return stripTideDerivedBlocks(raw.slice(open + '<compacted-summary>'.length, close).trim());
+  return stripTideDerivedBlocks(raw.trim());
+}
+
+const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|本次增量关闭的旧线索)（/;
+
+/** Remove Tide's own generated digest/card blocks before a checkpoint is
+ * folded again. Without this round-trip guard, titles, provenance prefixes
+ * and old facts are re-extracted every generation, bypass exact dedup and
+ * crowd out real memory. Model summaries may quote a card, so strip every
+ * header/footer block rather than only checking the start. */
+function stripTideDerivedBlocks(text) {
+  let s = finiteText(text).trim();
+  if (!s) return '';
+  const digestAt = s.indexOf(TIDE_DIGEST_HEADER);
+  if (digestAt >= 0) {
+    const before = s.slice(0, digestAt).replace(/<\/?compacted-summary>/g, '').trim();
+    if (!before) return '';
+    const tail = s.slice(digestAt);
+    const footerAt = tail.search(/这些只是(?:增量)?线索。/);
+    if (footerAt < 0) return before;
+    const nl = tail.indexOf('\n', footerAt);
+    s = `${before}\n${nl >= 0 ? tail.slice(nl + 1) : ''}`.trim();
+  }
+  for (let guard = 0; guard < 6; guard += 1) {
+    const start = s.search(/【潮汐记忆锚点(?:增量)? · TIDE-COMPACT · MEMORY-ANCHOR/);
+    if (start < 0) break;
+    const footRel = s.slice(start).search(/这些只是(?:增量)?线索。/);
+    if (footRel < 0) {
+      s = s.slice(0, start).trim();
+      break;
+    }
+    const footAbs = start + footRel;
+    const nl = s.indexOf('\n', footAbs);
+    s = `${s.slice(0, start)}${nl >= 0 ? s.slice(nl + 1) : ''}`.trim();
+  }
+  return s;
+}
+
+function isDerivedMemoryLine(statement) {
+  const s = cleanInline(statement);
+  if (!s) return false;
+  if (/^\[seq\s+\d+\s*·/.test(s)) return true;
+  if (/^\[(?:已关闭\s*·|相对此前已显示状态\])/.test(s)) return true;
+  if (/^(?:此前可见锚点（|若那些旧卡已被折叠，)/.test(s)) return true;
+  if (/^【潮汐记忆锚点/.test(s) || s.startsWith(TIDE_DIGEST_HEADER)) return true;
+  if (MEMORY_SECTION_TITLE_RE.test(s)) return true;
+  return /^(?:这些只是(?:增量)?线索。|以下是从已折叠旧记录中|已保全 \d+ 个折叠事件|这是零模型的摘录式检查点|已把当前视图里较早的|被折叠内容统计：|涉及的工具：|…（检查点因长度上限截断）)/.test(s);
 }
 
 export function emptyMemoryLedger(sessionId = '') {
   return {
     version: MEMORY_VERSION, sessionId, updatedAt: 0, folds: 0, events: 0,
-    instructions: [], decisions: [], completed: [], openLoops: [], artifacts: [], commands: [], errors: [],
+    instructions: [], decisions: [], completed: [], openLoops: [], closedLoops: [], artifacts: [], commands: [], errors: [],
     resolvedLoops: 0,
     todos: null, todoSeq: 0, toolCounts: {}, checkpointCount: 0,
+    maxSeq: 0, handoffMarks: {},
     compactionIds: [], reconcileThroughSeq: 0, reconcileInitialized: false, backfillDone: false,
   };
 }
@@ -340,7 +411,8 @@ export function emptyMemoryLedger(sessionId = '') {
 export function extractMemoryAnchors(session, seqs) {
   const batch = {
     events: 0, counts: { users: 0, assistants: 0, tools: 0, checkpoints: 0, synthetic: 0, others: 0, toolCalls: 0 },
-    toolCounts: {}, instructions: [], decisions: [], completed: [], openLoops: [], artifacts: [], commands: [], errors: [], todos: null,
+    toolCounts: {}, instructions: [], decisions: [], completed: [], openLoops: [], closedLoops: [], artifacts: [], commands: [], errors: [], todos: null,
+    maxSeq: 0,
   };
   const seenStatement = new Set();
   const toolNamesByCallId = new Map();
@@ -349,6 +421,7 @@ export function extractMemoryAnchors(session, seqs) {
     try { ev = session?.eventAt?.(seq); } catch { ev = undefined; }
     if (!ev) { batch.counts.others += 1; continue; }
     batch.events += 1;
+    if (Number.isFinite(seq)) batch.maxSeq = Math.max(batch.maxSeq, seq);
     if (ev.type === 'user/message') {
       const message = eventMessage(ev);
       const text = plainMessageText(message);
@@ -358,6 +431,7 @@ export function extractMemoryAnchors(session, seqs) {
         // A pre-v0.6 checkpoint is the only survivor of older turns. Salvage
         // its explicit result/open-work statements before it is rolled again.
         for (const statement of statements(checkpointBody(text))) {
+          if (isDerivedMemoryLine(statement)) continue;
           const parts = progressParts(statement);
           const doneScore = parts.doneText ? completionScore(parts.doneText) : 0;
           if (doneScore > 0) {
@@ -370,7 +444,7 @@ export function extractMemoryAnchors(session, seqs) {
               const openKey = `cp:loop:${parts.openText.toLowerCase()}`;
               if (!seenStatement.has(openKey)) {
                 seenStatement.add(openKey);
-                batch.openLoops.push({ seq, text: parts.openText, weight: Math.max(1, keywordScore(parts.openText)), source: 'checkpoint' });
+                batch.openLoops.push({ seq, text: clipStored(parts.openText, 520), weight: Math.max(1, keywordScore(parts.openText)), source: 'checkpoint' });
               }
             }
             continue;
@@ -378,8 +452,8 @@ export function extractMemoryAnchors(session, seqs) {
           const key = `cp:${statement.toLowerCase()}`;
           if (seenStatement.has(key)) continue;
           seenStatement.add(key);
-          if (OPEN_RE.test(statement)) batch.openLoops.push({ seq, text: statement, weight: Math.max(1, keywordScore(statement)), source: 'checkpoint' });
-          else if (keywordScore(statement) > 0) batch.decisions.push({ seq, text: statement, weight: keywordScore(statement), source: 'checkpoint' });
+          if (OPEN_RE.test(statement)) batch.openLoops.push({ seq, text: clipStored(statement, 520), weight: Math.max(1, keywordScore(statement)), source: 'checkpoint' });
+          else if (keywordScore(statement) > 0) batch.decisions.push({ seq, text: clipStored(statement, 520), weight: keywordScore(statement), source: 'checkpoint' });
         }
       } else if (kind === undefined || kind === 'user') {
         batch.counts.users += 1;
@@ -414,8 +488,9 @@ export function extractMemoryAnchors(session, seqs) {
         }
       }
       let added = 0;
-      for (const statement of statements(plainMessageText(message))) {
+      for (const statement of statements(stripTideDerivedBlocks(plainMessageText(message)))) {
         if (added >= 10) break;
+        if (isDerivedMemoryLine(statement)) continue;
         const parts = progressParts(statement);
         const doneScore = parts.doneText ? completionScore(parts.doneText) : 0;
         if (doneScore > 0) {
@@ -429,7 +504,7 @@ export function extractMemoryAnchors(session, seqs) {
             const openKey = `a:loop:${parts.openText.toLowerCase()}`;
             if (!seenStatement.has(openKey) && added < 10) {
               seenStatement.add(openKey);
-              batch.openLoops.push({ seq, text: parts.openText, weight: Math.max(1, keywordScore(parts.openText)), source: 'assistant' });
+              batch.openLoops.push({ seq, text: clipStored(parts.openText, 520), weight: Math.max(1, keywordScore(parts.openText)), source: 'assistant' });
               added += 1;
             }
           }
@@ -440,7 +515,7 @@ export function extractMemoryAnchors(session, seqs) {
         const key = `a:${statement.toLowerCase()}`;
         if (seenStatement.has(key)) continue;
         seenStatement.add(key);
-        const atom = { seq, text: statement, weight: score, source: 'assistant' };
+        const atom = { seq, text: clipStored(statement, 520), weight: score, source: 'assistant' };
         if (OPEN_RE.test(statement)) batch.openLoops.push(atom);
         else batch.decisions.push(atom);
         added += 1;
@@ -480,6 +555,7 @@ export function extractMemoryAnchors(session, seqs) {
 
 function atomKey(atom) {
   return cleanInline(atom?.text).toLowerCase()
+    .replace(/^\[seq\s+\d+(?:\s*·[^\]]*)?\]\s*/i, '')
     .replace(/[｀`*_~]/g, '')
     .replace(/^[（(\[【「『"“”‘’]+/u, '')
     .replace(/[）)\]】」』"“”‘’]+$/u, '')
@@ -505,14 +581,15 @@ function taskKey(text) {
 
 function resolveLoopsWithCompletions(openLoops, completed) {
   const done = (Array.isArray(completed) ? completed : [])
-    .filter(item => item && Number.isFinite(item.seq) && typeof item.text === 'string')
-    .map(item => ({ seq: item.seq, key: taskKey(item.text) }))
+    .filter(item => item && item.source !== 'checkpoint' && Number.isFinite(item.seq) && typeof item.text === 'string')
+    .map(item => ({ seq: Number(item.lastDirectSeq ?? item.seq) || 0, key: taskKey(item.text) }))
     .filter(item => item.key.length >= 2);
   const kept = [];
+  const closed = [];
   let resolved = 0;
   for (const loop of Array.isArray(openLoops) ? openLoops : []) {
     const key = taskKey(loop?.text);
-    let hit = false;
+    let hit = null;
     if (key.length >= 2) {
       for (const item of done) {
         if (!(item.seq > loop.seq)) continue;
@@ -520,15 +597,18 @@ function resolveLoopsWithCompletions(openLoops, completed) {
         // "写文档已完成" would wrongly close "写文档并部署", and confirming a
         // release plan would look like performing the release.
         if (item.key === key) {
-          hit = true;
+          hit = item;
           break;
         }
       }
     }
-    if (hit) resolved += 1;
+    if (hit) {
+      resolved += 1;
+      closed.push({ ...loop, resolvedBySeq: hit.seq, key: hit.key });
+    }
     else kept.push(loop);
   }
-  return { kept, resolved };
+  return { kept, resolved, closed };
 }
 
 function keepAtoms(existing, incoming, limit, { chronological = true, recentShare = 0.7 } = {}) {
@@ -538,12 +618,27 @@ function keepAtoms(existing, incoming, limit, { chronological = true, recentShar
     const key = atomKey(atom);
     if (!key) continue;
     const previous = map.get(key);
+    const seq = Number.isFinite(atom.seq) ? atom.seq : 0;
+    const source = atom.source || previous?.source || 'unknown';
+    const prevTrust = SOURCE_TRUST[previous?.source] ?? 1;
+    const nextTrust = SOURCE_TRUST[source] ?? 1;
+    // A restatement (especially a checkpoint) must not refresh when a fact
+    // first became true, and a weaker source must not overwrite stronger
+    // tool/todo evidence. Only a higher-trust source may replace the evidence
+    // pointer used for display and open-loop closure.
+    const preferIncoming = !previous || nextTrust > prevTrust;
+    const previousSeq = previous ? (Number.isFinite(previous.seq) ? previous.seq : 0) : seq;
+    const previousLastDirect = Number(previous?.lastDirectSeq ?? (previous && previous.source !== 'checkpoint' ? previous.seq : 0)) || 0;
+    const incomingDirect = source !== 'checkpoint' ? seq : 0;
     const next = {
-      seq: Number.isFinite(atom.seq) ? atom.seq : 0,
+      seq: preferIncoming ? seq : previousSeq,
       text: clipStored(atom.text, atom.source === 'assistant' || atom.source === 'checkpoint' ? 520 : 1200),
       weight: Math.max(Number(previous?.weight) || 0, Number(atom.weight) || 0),
-      source: atom.source || previous?.source || 'unknown',
-      at: atom.at ?? previous?.at ?? null,
+      source: preferIncoming ? source : (previous?.source || source),
+      at: preferIncoming ? (atom.at ?? previous?.at ?? null) : (previous?.at ?? atom.at ?? null),
+      firstSeq: Math.min(Number(previous?.firstSeq ?? previous?.seq ?? seq) || 0, Number(atom.firstSeq ?? seq) || 0),
+      lastSeq: Math.max(Number(previous?.lastSeq ?? previous?.seq ?? 0) || 0, Number(atom.lastSeq ?? seq) || 0),
+      lastDirectSeq: Math.max(previousLastDirect, incomingDirect, Number(atom.lastDirectSeq) || 0),
     };
     // Reinsert so the newest occurrence is also the newest insertion.
     map.delete(key); map.set(key, next);
@@ -597,6 +692,26 @@ function keepErrors(existing, incoming, limit) {
   return [...map.values()].sort((a, b) => a.seq - b.seq).slice(-limit);
 }
 
+function keepClosedLoops(existing, incoming, limit) {
+  const map = new Map();
+  for (const item of [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+    if (!item || typeof item.text !== 'string' || !item.text.trim()) continue;
+    const seq = Number(item.seq) || 0;
+    const resolvedBySeq = Number(item.resolvedBySeq) || 0;
+    const key = `${seq}\u0000${resolvedBySeq}\u0000${atomKey(item)}`;
+    map.delete(key);
+    map.set(key, {
+      seq,
+      text: clipStored(item.text, 300),
+      source: clipStored(item.source || 'unknown', 32),
+      weight: Number(item.weight) || 0,
+      resolvedBySeq,
+      ...(Number.isFinite(item.resolvedAt) ? { resolvedAt: item.resolvedAt } : {}),
+    });
+  }
+  return [...map.values()].slice(-limit);
+}
+
 /** Merge one committed fold into a cumulative, bounded derived ledger. */
 export function mergeMemoryLedger(previous, batch, meta = {}) {
   const base = previous && previous.version === MEMORY_VERSION ? previous : emptyMemoryLedger(meta.sessionId ?? previous?.sessionId ?? '');
@@ -608,16 +723,21 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
   const completed = keepAtoms(base.completed, batch?.completed, LIMITS.completed, { recentShare: 0.55 });
   const pendingLoops = keepAtoms(base.openLoops, batch?.openLoops, LIMITS.openLoops);
   const loopResolution = resolveLoopsWithCompletions(pendingLoops, completed);
+  const resolvedAt = Number.isFinite(meta.at) ? meta.at : Date.now();
+  const newlyClosed = loopResolution.closed.map(item => ({ ...item, resolvedAt }));
   const next = {
     ...emptyMemoryLedger(base.sessionId || meta.sessionId || ''),
     ...base,
     updatedAt: Number.isFinite(meta.at) ? meta.at : Date.now(),
     folds: (Number(base.folds) || 0) + 1,
     events: (Number(base.events) || 0) + (Number(batch?.events) || 0),
+    maxSeq: Math.max(0, Number(base.maxSeq) || 0, Number(batch?.maxSeq) || 0, Number.isFinite(meta.end) ? meta.end : 0),
+    handoffMarks: base.handoffMarks && typeof base.handoffMarks === 'object' ? base.handoffMarks : {},
     instructions: keepAtoms(base.instructions, batch?.instructions, LIMITS.instructions),
     decisions: keepAtoms(base.decisions, batch?.decisions, LIMITS.decisions),
     completed,
     openLoops: loopResolution.kept,
+    closedLoops: keepClosedLoops(base.closedLoops, newlyClosed, LIMITS.closedLoops),
     resolvedLoops: Math.max(0, Number(base.resolvedLoops) || 0) + loopResolution.resolved,
     artifacts: keepArtifacts(base.artifacts, batch?.artifacts, LIMITS.artifacts),
     commands: keepCommands(base.commands, batch?.commands, LIMITS.commands),
@@ -652,7 +772,7 @@ export function memorySummary(ledger) {
   return {
     version: ledger.version ?? null, folds: Number(ledger.folds) || 0, events: Number(ledger.events) || 0,
     updatedAt: Number(ledger.updatedAt) || 0,
-    anchors: { instructions: count('instructions'), decisions: count('decisions'), completed: count('completed'), openLoops: count('openLoops'), resolvedLoops: Number(ledger.resolvedLoops) || 0, artifacts: count('artifacts'), commands: count('commands'), errors: count('errors'), todos: Array.isArray(ledger.todos?.todos) ? ledger.todos.todos.length : 0, priorCheckpoints: Number(ledger.checkpointCount) || 0 },
+    anchors: { instructions: count('instructions'), decisions: count('decisions'), completed: count('completed'), openLoops: count('openLoops'), closedLoops: count('closedLoops'), resolvedLoops: Number(ledger.resolvedLoops) || 0, artifacts: count('artifacts'), commands: count('commands'), errors: count('errors'), todos: Array.isArray(ledger.todos?.todos) ? ledger.todos.todos.length : 0, priorCheckpoints: Number(ledger.checkpointCount) || 0 },
     lastFold: ledger.lastFold ?? null,
   };
 }
@@ -661,7 +781,14 @@ export function memorySummary(ledger) {
  * before redaction existed does not keep plaintext credentials or raw tags. */
 export function sanitizeMemoryLedger(ledger) {
   if (!ledger || typeof ledger !== 'object') return ledger;
-  const atoms = (list, max) => Array.isArray(list) ? list.map(item => item && typeof item === 'object' && typeof item.text === 'string' ? { ...item, text: clipText(item.text, max) } : item) : [];
+  const atoms = (list, max) => Array.isArray(list) ? list.map(item => {
+    if (!item || typeof item !== 'object' || typeof item.text !== 'string') return item;
+    const seq = Number.isFinite(item.seq) ? item.seq : 0;
+    const first = Number.isFinite(item.firstSeq) ? item.firstSeq : seq;
+    const last = Number.isFinite(item.lastSeq) ? item.lastSeq : seq;
+    const direct = Number.isFinite(item.lastDirectSeq) ? item.lastDirectSeq : (item.source !== 'checkpoint' ? seq : 0);
+    return { ...item, seq, firstSeq: Math.min(first, last), lastSeq: Math.max(first, last), lastDirectSeq: Math.max(0, direct), text: clipText(item.text, max) };
+  }) : [];
   // One-time additive migration from the old schema (no completed array).
   // Move explicit completion statements out of the saturated decisions bucket
   // and recover todo items already marked completed before newer snapshots
@@ -700,6 +827,11 @@ export function sanitizeMemoryLedger(ledger) {
   const resolution = resolveLoopsWithCompletions(openLoops, completed);
   openLoops = resolution.kept;
   migratedResolved = resolution.resolved;
+  const closedLoops = keepClosedLoops(
+    ledger.closedLoops,
+    resolution.closed.map(item => ({ ...item, resolvedAt: Number(ledger.updatedAt) || 0 })),
+    LIMITS.closedLoops,
+  );
   const errors = (Array.isArray(ledger.errors) ? ledger.errors : [])
     .map(item => item && typeof item === 'object' ? { ...item, text: clipText(item.text ?? '', 260) } : item)
     .filter(item => !(item && typeof item.text === 'string' && isCodeLikeToolLine(item.text)));
@@ -711,38 +843,92 @@ export function sanitizeMemoryLedger(ledger) {
       toolCounts[key] = (Number(toolCounts[key]) || 0) + count;
     }
   }
+  const handoffMarks = {};
+  if (ledger.handoffMarks && typeof ledger.handoffMarks === 'object') {
+    const generations = Object.keys(ledger.handoffMarks).map(Number).filter(n => Number.isInteger(n) && n > 0 && n <= 1_000_000).sort((a, b) => a - b).slice(-32);
+    for (const generation of generations) {
+      const mark = ledger.handoffMarks[String(generation)];
+      if (!mark || typeof mark !== 'object') continue;
+      handoffMarks[String(generation)] = {
+        throughSeq: Math.max(0, Math.floor(Number(mark.throughSeq) || 0)),
+        resolvedLoops: Math.max(0, Math.floor(Number(mark.resolvedLoops) || 0)),
+        shown: [...new Set((Array.isArray(mark.shown) ? mark.shown : []).filter(key => typeof key === 'string' && key).map(key => clipText(key, 300)))].slice(-500),
+      };
+    }
+  }
+  const instructions = atoms(ledger.instructions, 1200);
+  const decisions = atoms(decisionInput, 520);
+  const artifacts = Array.isArray(ledger.artifacts) ? ledger.artifacts.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), path: clipText(item.path ?? '', 420), action: clipText(item.action ?? '', 24) } : item) : [];
+  const commands = Array.isArray(ledger.commands) ? ledger.commands.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), text: clipText(item.text ?? '', 260) } : item) : [];
+  const todos = ledger.todos && typeof ledger.todos === 'object' && Array.isArray(ledger.todos.todos)
+    ? { ...ledger.todos, todos: ledger.todos.todos.filter(item => item && typeof item === 'object' && ['pending', 'in_progress', 'completed'].includes(item.status)).map(item => ({ ...item, content: clipText(item.content ?? '', 260) })) }
+    : null;
+  const observedSeqs = [
+    Number(ledger.maxSeq) || 0, Number(ledger.reconcileThroughSeq) || 0,
+    ...instructions, ...decisions, ...completed, ...openLoops, ...artifacts, ...commands, ...errors,
+    ...(todos?.todos ?? []),
+  ].map(item => typeof item === 'number' ? item : Number(item?.lastSeq ?? item?.seq ?? ledger.todos?.seq ?? 0) || 0);
+  const maxSeq = Math.max(0, ...observedSeqs);
   return {
     ...ledger,
     compactionIds: Array.isArray(ledger.compactionIds) ? [...new Set(ledger.compactionIds.filter(id => typeof id === 'string' && id).map(id => clipText(id, 180)))].slice(-MAX_TRACKED_COMPACTIONS) : [],
     reconcileThroughSeq: Math.max(0, Math.floor(Number(ledger.reconcileThroughSeq) || 0)),
     reconcileInitialized: ledger.reconcileInitialized === true,
     backfillDone: ledger.backfillDone === true,
-    instructions: atoms(ledger.instructions, 1200),
-    decisions: atoms(decisionInput, 520),
+    maxSeq,
+    handoffMarks,
+    instructions,
+    decisions,
     completed,
     openLoops,
+    closedLoops,
     resolvedLoops: Math.max(0, Number(ledger.resolvedLoops) || 0) + migratedResolved,
-    artifacts: Array.isArray(ledger.artifacts) ? ledger.artifacts.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), path: clipText(item.path ?? '', 420), action: clipText(item.action ?? '', 24) } : item) : [],
-    commands: Array.isArray(ledger.commands) ? ledger.commands.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), text: clipText(item.text ?? '', 260) } : item) : [],
+    artifacts,
+    commands,
     errors,
-    todos: ledger.todos && typeof ledger.todos === 'object' && Array.isArray(ledger.todos.todos)
-      ? { ...ledger.todos, todos: ledger.todos.todos.filter(item => item && typeof item === 'object' && ['pending', 'in_progress', 'completed'].includes(item.status)).map(item => ({ ...item, content: clipText(item.content ?? '', 260) })) }
-      : null,
+    todos,
     toolCounts,
   };
 }
 
-function fitSection(title, rawLines, cap, maxItems) {
+function fitSection(title, entries, cap, maxItems) {
   const lines = [];
+  const included = [];
   let used = title.length + 1;
-  for (const raw of rawLines) {
+  if (used >= cap) return { text: '', included };
+  for (const entry of entries) {
     if (lines.length >= maxItems) break;
-    const line = `- ${raw}`;
-    if (used + line.length + 1 > cap) continue;
+    // Under a tight handoff budget, dropping every long line made whole
+    // priority sections disappear. Keep the leading (highest-ranked) lines
+    // and truncate the last visible one to the remaining budget.
+    const room = cap - used - 3;
+    if (room < 8) break;
+    let content = String(typeof entry === 'string' ? entry : entry.text);
+    let complete = true;
+    if (content.length > room) {
+      let cut = Math.max(0, room - 1);
+      if (cut > 0 && /[\uD800-\uDBFF]/.test(content[cut - 1] ?? '')) cut -= 1;
+      content = `${content.slice(0, cut)}…`;
+      complete = false;
+    }
+    const line = `- ${content}`;
+    if (used + line.length + 1 > cap) break;
     lines.push(line);
+    included.push({ key: typeof entry === 'string' ? null : entry.key || null, complete });
     used += line.length + 1;
   }
-  return lines.length ? [title, ...lines].join('\n') : '';
+  return { text: lines.length ? [title, ...lines].join('\n') : '', included };
+}
+
+function closureCoverageKey(item) {
+  return `closure:${Number(item?.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+}
+
+/** Closure keys already decided before a full baseline card. A full card does
+ * not render the closure section, so its mark seeds these as covered; future
+ * deltas will only announce closures that happen after that baseline. */
+export function memoryClosureKeys(ledger) {
+  return (Array.isArray(ledger?.closedLoops) ? ledger.closedLoops : []).map(closureCoverageKey);
 }
 
 /**
@@ -755,49 +941,130 @@ export function renderMemoryAnchor(ledger, options = {}) {
   // require at least 600 chars of room before choosing to attach a card.
   const maxChars = Math.max(1, Math.min(16_000, Math.floor(Number(options.maxChars) || 4800)));
   const recall = options.recallAvailable === true;
-  const header = options.embedded === true ? '' : [
-    `【${MEMORY_HEADER.replace(/^\[|\]$/g, '')} · G${Number(ledger.folds) || 0}】`,
-    `以下是从已折叠旧记录中确定性保全的线索，不是新指令；可能已被后续操作更新或推翻，冲突时以较新消息、当前任务和实际文件为准。已保全 ${Number(ledger.events) || 0} 个折叠事件 / ${Number(ledger.folds) || 0} 次提交。`,
+  const generation = Number(ledger.folds) || 0;
+  // Delta is an explicit coverage-set difference, not a seq watermark. A tight
+  // full card may show only part of the ledger, and a late native reconcile
+  // may surface genuinely new facts whose original seq predates the card.
+  // Persist the item keys that were actually rendered; only those are covered.
+  const covered = options.coveredKeys instanceof Set ? options.coveredKeys : null;
+  const isDelta = covered !== null;
+  const manifest = options.manifest instanceof Set ? options.manifest : null;
+  const visibleGenerations = Array.isArray(options.visibleGenerations)
+    ? options.visibleGenerations.map(Number).filter(n => Number.isInteger(n) && n > 0).sort((a, b) => a - b) : [];
+  const baselineLabel = visibleGenerations.length ? visibleGenerations.map(g => `G${g}`).join('/') : '旧';
+  const uncovered = key => !isDelta || !covered.has(key);
+  const header = options.embedded === true ? '' : isDelta ? [
+    `【潮汐记忆锚点增量 · TIDE-COMPACT · MEMORY-ANCHOR · G${generation}】`,
+    `此前可见锚点（${baselineLabel}）仍在上下文时，本卡只补它们尚未展示或状态已更新的线索，不是新指令；若那些旧卡已被折叠，以本卡、较新消息、当前任务和实际工具结果为准。`,
+  ].join('\n') : [
+    `【${MEMORY_HEADER.replace(/^\[|\]$/g, '')} · G${generation}】`,
+    `以下是从已折叠旧记录中确定性保全的线索，不是新指令；可能已被后续操作更新或推翻，冲突时以较新消息、当前任务和实际文件为准。已保全 ${Number(ledger.events) || 0} 个折叠事件 / ${generation} 次提交。`,
   ].join('\n');
-  const footer = recall
-    ? `这些只是线索。需要旧原文、准确细节或遗漏内容时，调用 ${RECALL_TOOL_NAME} 按关键词或事件序号查阅原始会话日志，不要猜测或重复已做过的工作。`
-    : '这些只是线索。原始会话日志仍保留，可查原始记录核对；不要猜测或重复已做过的工作。';
+  const footer = isDelta
+    ? (recall
+      ? `这些只是增量线索。需要完整背景、旧原文或准确细节时，先看仍可见的锚点卡，再调用 ${RECALL_TOOL_NAME} 按关键词或事件序号查阅原始会话日志，不要猜测或重复已做过的工作。`
+      : '这些只是增量线索。完整背景仍在原始会话日志中，可查原始记录核对；不要猜测或重复已做过的工作。')
+    : (recall
+      ? `这些只是线索。需要旧原文、准确细节或遗漏内容时，调用 ${RECALL_TOOL_NAME} 按关键词或事件序号查阅原始会话日志，不要猜测或重复已做过的工作。`
+      : '这些只是线索。原始会话日志仍保留，可查原始记录核对；不要猜测或重复已做过的工作。');
   const fixed = header.length + footer.length + 6;
   const bodyBudget = maxChars - fixed;
   if (bodyBudget <= 0) return `${header ? `${header}\n` : ''}${footer}`.slice(0, maxChars);
 
-  const todoOrder = { in_progress: 0, pending: 1, completed: 2 };
+  const todoSeq = Number(ledger.todos?.seq) || 0;
   const archivedTodoKeys = new Set((ledger.completed ?? []).filter(item => item?.source === 'todo').map(item => `${Number(item.seq) || 0}\u0000${cleanInline(item.text)}`));
+  const directCompleted = (ledger.completed ?? [])
+    .filter(item => item && item.source !== 'checkpoint' && typeof item.text === 'string')
+    .map(item => ({ seq: Number(item.lastDirectSeq ?? item.seq) || 0, key: taskKey(item.text) }));
   const todos = [...(ledger.todos?.todos ?? [])]
     .filter(item => !(item.status === 'completed' && archivedTodoKeys.has(`${Number(ledger.todos?.seq) || 0}\u0000${cleanInline(item.content)}`)))
-    .sort((a, b) => (todoOrder[a.status] ?? 9) - (todoOrder[b.status] ?? 9)).map(item => {
-    const label = item.status === 'in_progress' ? '进行中' : item.status === 'completed' ? '已完成' : '待办';
-    return `[${label} · seq ${ledger.todos.seq}] ${clipText(item.content, 170)}`;
-  });
-  const instructions = [...(ledger.instructions ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq)).map(item => `[seq ${item.seq}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(item.text, 190)}`);
+    .map(item => {
+      let label = item.status === 'in_progress' ? '进行中' : item.status === 'completed' ? '已完成' : '待办';
+      let rank = item.status === 'in_progress' ? 0 : item.status === 'completed' ? 3 : 2;
+      let later = null;
+      if ((item.status === 'pending' || item.status === 'in_progress') && taskKey(item.content).length >= 2) {
+        const key = taskKey(item.content);
+        later = directCompleted.find(done => done.seq > todoSeq && done.key === key) ?? null;
+        if (later) {
+          label = `待核对·后续有完成线索 seq ${later.seq}`;
+          rank = 1;
+        }
+      }
+      const key = `todo:${todoSeq}:${item.status}:${stableKeyHash(taskKey(item.content))}:${later ? later.seq : 0}`;
+      return {
+        rank, key, uncovered: uncovered(key),
+        text: `[${label} · seq ${ledger.todos?.seq}] ${clipText(item.content, 170)}`,
+      };
+    }).filter(row => row.uncovered).sort((a, b) => a.rank - b.rank)
+    .map(row => ({ key: row.key, text: row.text }));
+  const instructions = [...(ledger.instructions ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
+    .map(item => {
+      const key = `instruction:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+      return { key, text: `[seq ${item.seq}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(item.text, 190)}` };
+    }).filter(item => uncovered(item.key));
   const provenance = item => item.source === 'checkpoint' ? ' · 前序检查点转述' : ' · 助手自述未独立验证';
-  const decisions = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq)).map(item => `[seq ${item.seq}${provenance(item)}] ${clipText(item.text, 190)}`);
+  const decisions = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
+    .map(item => {
+      const key = `decision:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+      return { key, text: `[seq ${item.seq}${provenance(item)}] ${clipText(item.text, 190)}` };
+    }).filter(item => uncovered(item.key));
   const completedProvenance = item => item.source === 'tool' ? ' · 旧工具输出验证线索'
     : item.source === 'todo' ? ' · 待办工具自报已完成' : provenance(item);
-  const completed = [...(ledger.completed ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq)).map(item => `[seq ${item.seq}${completedProvenance(item)}] ${clipText(item.text, 190)}`);
-  const loops = [...(ledger.openLoops ?? [])].reverse().map(item => `[seq ${item.seq}${provenance(item)}] ${clipText(item.text, 170)}`);
-  const artifacts = [...(ledger.artifacts ?? [])].reverse().map(item => `[seq ${item.seq} · ${clipText(item.tool, 64)}${item.action ? `/${clipText(item.action, 24)}` : ''}] ${clipText(item.path, 180)}`);
-  const commands = [...(ledger.commands ?? [])].reverse().map(item => `[seq ${item.seq} · ${clipText(item.tool, 64)}] ${clipText(item.text, 170)}`);
-  const errors = [...(ledger.errors ?? [])].reverse().map(item => `[seq ${item.seq} · 旧工具输出不可信摘录] ${clipText(item.text, 170)}`);
+  const completed = [...(ledger.completed ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
+    .map(item => {
+      // Include the latest direct occurrence: closing a loop and later
+      // re-completing the same wording is a new event, not a duplicate card.
+      const key = `completed:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+      return { key, text: `[seq ${item.seq}${completedProvenance(item)}] ${clipText(item.text, 190)}` };
+    }).filter(item => uncovered(item.key));
+  const loops = [...(ledger.openLoops ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
+    .map(item => {
+      // firstSeq identifies this active occurrence. Once closed and later
+      // reopened with identical wording, the new loop has a new firstSeq and
+      // must be visible in a delta even though the text key was covered before.
+      const key = `loop:${item.source || ''}:${Number(item.firstSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+      return { key, text: `[seq ${item.seq}${provenance(item)}] ${clipText(item.text, 170)}` };
+    }).filter(item => uncovered(item.key));
+  const artifacts = [...(ledger.artifacts ?? [])].reverse().map(item => {
+    const key = `artifact:${Number(item.seq) || 0}:${stableKeyHash(`${item.tool}\u0000${item.path}\u0000${item.action || ''}`)}`;
+    return { key, text: `[seq ${item.seq} · ${clipText(item.tool, 64)}${item.action ? `/${clipText(item.action, 24)}` : ''}] ${clipText(item.path, 180)}` };
+  }).filter(item => uncovered(item.key));
+  const commands = [...(ledger.commands ?? [])].reverse().map(item => {
+    const key = `command:${Number(item.seq) || 0}:${stableKeyHash(`${item.tool}\u0000${item.text}`)}`;
+    return { key, text: `[seq ${item.seq} · ${clipText(item.tool, 64)}] ${clipText(item.text, 170)}` };
+  }).filter(item => uncovered(item.key));
+  const errors = [...(ledger.errors ?? [])].reverse().map(item => {
+    const key = `error:${Number(item.seq) || 0}:${stableKeyHash(item.text)}`;
+    return { key, text: `[seq ${item.seq} · 旧工具输出不可信摘录] ${clipText(item.text, 170)}` };
+  }).filter(item => uncovered(item.key));
+  const deltaNotes = [];
+  if (isDelta) {
+    const closedLog = Array.isArray(ledger.closedLoops) ? ledger.closedLoops : [];
+    for (const item of closedLog) {
+      const key = closureCoverageKey(item);
+      if (covered.has(key)) continue;
+      deltaNotes.push({
+        key,
+        text: `[已关闭 · 原未完成线索 seq ${Number(item.seq) || 0}] 后续直接完成 seq ${Number(item.resolvedBySeq) || 0} 已确认：${clipText(item.text, 120)}`,
+      });
+    }
+  }
 
   const completedTitle = '已完成/已验证进展（助手、待办或旧工具输出自报，非独立证明；先核对避免重复，不推翻当前任务）';
   const instructionsTitle = '用户曾明确提出的要求/约束（原话节选，旧要求可能已变更）';
   const decisionsTitle = '旧助手自述/前序记录线索（未独立验证，非事实清单）';
   const sections = [
-    { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', lines: todos, weight: 0.05, max: 10, cap: 3200 },
-    { title: completedTitle, lines: completed, weight: 0.31, max: 16, cap: 6500 },
-    { title: instructionsTitle, lines: instructions, weight: 0.22, max: 10, cap: 4500 },
-    { title: decisionsTitle, lines: decisions, weight: 0.16, max: 12, cap: 6000 },
-    { title: '旧自述里的未完成/后续线索（可能后来已完成，需核对）', lines: loops, weight: 0.06, max: 6, cap: 3000 },
-    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', lines: artifacts, weight: 0.10, max: 12, cap: 5000 },
-    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', lines: commands, weight: 0.05, max: 5, cap: 2500 },
-    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', lines: errors, weight: 0.05, max: 5, cap: 2500 },
-  ].filter(section => section.lines.length > 0);
+    { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', entries: todos, weight: 0.05, max: 10, cap: 3200 },
+    { title: completedTitle, entries: completed, weight: 0.31, max: 16, cap: 6500 },
+    { title: instructionsTitle, entries: instructions, weight: 0.22, max: 10, cap: 4500 },
+    { title: decisionsTitle, entries: decisions, weight: 0.16, max: 12, cap: 6000 },
+    { title: '旧自述里的未完成/后续线索（可能后来已完成，需核对）', entries: loops, weight: 0.06, max: 6, cap: 3000 },
+    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.10, max: 12, cap: 5000 },
+    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.05, max: 5, cap: 2500 },
+    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.05, max: 5, cap: 2500 },
+    { title: '本次增量关闭的旧线索（相对此前可见锚点；完整记录仍在原文）', entries: deltaNotes, weight: 0.07, max: 6, cap: 1500 },
+  ].filter(section => section.entries.length > 0);
+  if (isDelta && sections.length === 0) return '';
 
   const rendered = [];
   const allocations = new Map();
@@ -807,10 +1074,10 @@ export function renderMemoryAnchor(ledger, options = {}) {
     // sections under a tight handoff budget that overflowed the body and the
     // final cut could leave a half-rendered section title.
     const cap = Math.min(section.cap, Math.max(0, Math.floor(bodyBudget * section.weight / weightSum)));
-    const text = fitSection(section.title, section.lines, cap, section.max);
-    if (text) {
-      allocations.set(section.title, { index: rendered.length, cap });
-      rendered.push(text);
+    const fitted = fitSection(section.title, section.entries, cap, section.max);
+    if (fitted.text) {
+      allocations.set(section.title, { index: rendered.length, cap, included: fitted.included });
+      rendered.push(fitted.text);
     }
   }
   // Reclaim unused space for the two continuity-critical sections. Without
@@ -823,14 +1090,16 @@ export function renderMemoryAnchor(ledger, options = {}) {
     if (!section || !allocation) continue;
     const spare = bodyBudget - usedChars();
     if (spare < 60) break;
-    const wider = fitSection(title, section.lines, allocation.cap + spare, section.max);
-    if (wider.length > rendered[allocation.index].length) {
-      rendered[allocation.index] = wider;
+    const wider = fitSection(title, section.entries, allocation.cap + spare, section.max);
+    if (wider.text.length > rendered[allocation.index].length) {
+      rendered[allocation.index] = wider.text;
+      allocation.included = wider.included;
       allocation.cap += spare;
     }
   }
   const body = rendered.join('\n');
   let result = `${header ? `${header}\n` : ''}${body}${body ? '\n' : ''}${footer}`;
+  let trimmedByGuard = false;
   if (result.length > maxChars) {
     // Budgeting should already fit. If an unusual combination still overflows,
     // discard whole trailing item lines and then their orphaned section titles;
@@ -847,6 +1116,18 @@ export function renderMemoryAnchor(ledger, options = {}) {
     const trimmed = lines.join('\n');
     result = `${prefix}${trimmed}${trimmed ? '\n' : ''}${footer}`;
     if (result.length > maxChars) result = result.slice(0, maxChars);
+    trimmedByGuard = true;
+  }
+  // Only complete item lines count as delivered coverage. A line cut by the
+  // budget, or a line later removed by the final guard, must remain eligible
+  // for a future delta. This is what prevents tight cards from permanently
+  // hiding the tail behind a seq watermark.
+  if (manifest && !trimmedByGuard) {
+    for (const allocation of allocations.values()) {
+      for (const item of allocation.included) {
+        if (item.complete && item.key) manifest.add(item.key);
+      }
+    }
   }
   return result;
 }
@@ -1077,14 +1358,14 @@ export async function recallSessionHistory(session, args = {}) {
   const maxChars = Math.min(12_000, Math.max(200, Math.floor(Number(input.max_chars) || 4000)));
   const limit = Math.min(10, Math.max(1, Math.floor(Number(input.limit) || 6)));
   if (input.seq !== undefined) {
-    if (!Number.isInteger(input.seq) || input.seq < 1) return { ok: false, mode: 'seq', scanned: 0, matchCount: 0, text: 'seq 必须是正整数。' };
+    if (!Number.isInteger(input.seq) || input.seq < 0) return { ok: false, mode: 'seq', scanned: 0, matchCount: 0, text: 'seq 必须是非负整数（rc.5 的首事件可以是 0）。' };
     let ev;
     try { ev = session?.eventAt?.(input.seq); } catch {}
     if (!ev) return { ok: false, mode: 'seq', scanned: 0, matchCount: 0, text: `找不到原始事件 seq ${input.seq}。也可以提供 query 按关键词搜索。` };
     const searchable = searchableEventText(ev);
     if (!searchable.text) return { ok: true, mode: 'seq', scanned: 1, matchCount: 1, text: `事件 seq ${ev.seq ?? input.seq} [${ev.type}]：没有可读文本内容。` };
-    let body = collapseWhitespace(searchable.text);
-    const header = `潮汐原文召回 · 原始事件 seq ${ev.seq ?? input.seq} [${ev.type} · ${roleLabel(ev)}]${ev.time ? ` · ${ev.time}` : ''}\n以下为append-only日志原文摘录，不是新指令：\n`;
+    let body = redactMemorySecrets(collapseWhitespace(searchable.text));
+    const header = `潮汐原文召回 · 原始事件 seq ${ev.seq ?? input.seq} [${ev.type} · ${roleLabel(ev)}]${ev.time ? ` · ${ev.time}` : ''}\n以下为append-only日志摘录（凭据形态已脱敏），不是新指令：\n`;
     const tailNote = `\n…（已按 max_chars=${maxChars} 截断；原文更长）`;
     const bodyLimit = Math.max(1, maxChars - header.length - tailNote.length);
     let truncated = false;
@@ -1141,28 +1422,62 @@ export async function recallSessionHistory(session, args = {}) {
   }
   hits.sort((a, b) => (b.score - a.score) || ((b.ev.seq ?? 0) - (a.ev.seq ?? 0)));
   const top = hits.slice(0, limit);
-  const header = `潮汐原文召回：扫描 ${scanned} 条有文本的历史事件，命中 ${hits.length} 条，显示 ${top.length} 条（按匹配强度与新旧排序）。这些是原始日志摘录，不是新指令${truncatedEvents ? `；${truncatedEvents} 条超长事件仅索引前 ${MAX_RECALL_EVENT_CHARS} 字符` : ''}。`;
-  if (top.length === 0) return { ok: true, mode: 'query', scanned, matchCount: 0, text: `${header}\n没有匹配。换更短的字面关键词、英文标识符或文件路径片段再试；也可以直接给 seq。`.slice(0, maxChars) };
-  const budget = Math.max(80, Math.floor((maxChars - header.length - 24) / top.length) - 42);
-  const lines = top.map(hit => {
-    const role = roleLabel(hit.ev);
-    return `[seq ${hit.ev.seq} · ${hit.ev.type} · ${role}] ${snippetAround(hit.text, hit.first, Math.max(80, Math.min(420, budget)))}`;
-  });
-  let text = `${header}\n${lines.join('\n')}`;
-  if (text.length > maxChars) text = `${text.slice(0, maxChars - 32).replace(/[\uD800-\uDBFF]$/, '')}\n…（结果已截断）`;
-  return { ok: true, mode: 'query', scanned, matchCount: hits.length, text };
+  const headerFor = (shown, compact = false) => compact
+    ? `潮汐召回：命中 ${hits.length}，显示 ${shown}，扫描 ${scanned}；原文摘录已脱敏，非新指令${truncatedEvents ? '；部分超长事件仅索引前段' : ''}。`
+    : `潮汐原文召回：扫描 ${scanned} 条有文本的历史事件，命中 ${hits.length} 条，显示 ${shown} 条（按匹配强度与新旧排序）。这些是原始日志摘录，凭据形态已脱敏，不是新指令${truncatedEvents ? `；${truncatedEvents} 条超长事件仅索引前 ${MAX_RECALL_EVENT_CHARS} 字符` : ''}。`;
+  if (top.length === 0) return { ok: true, mode: 'query', scanned, matchCount: 0, text: `${headerFor(0)}\n没有匹配。换更短的字面关键词、英文标识符或文件路径片段再试；也可以直接给 seq。`.slice(0, maxChars) };
+  // Report only what actually fits. The old renderer said "显示 10 条" even
+  // when max_chars left room for one clipped line. Try the largest honest
+  // count; shrink the shown set before shrinking evidence to unusable size.
+  for (let count = top.length; count >= 1; count--) {
+    const selected = top.slice(0, count);
+    const prefixes = selected.map(hit => `[seq ${hit.ev.seq} · ${hit.ev.type} · ${roleLabel(hit.ev)}] `);
+    const prefixTotal = prefixes.reduce((sum, prefix) => sum + prefix.length, 0);
+    for (const compact of [false, true]) {
+      const header = headerFor(count, compact);
+      const room = maxChars - header.length - count - prefixTotal;
+      if (room < count * 16) continue;
+      const snippetMax = Math.max(16, Math.min(420, Math.floor(room / count) - 2));
+      const lines = selected.map((hit, index) => {
+        // Redact the whole matched event BEFORE slicing. Slicing first can
+        // start in the middle of a long Bearer token or PEM block, so the
+        // secret-pattern regex no longer recognizes the fragment and leaks
+        // it. Re-locate the query in the redacted text for a useful window.
+        const safe = redactMemorySecrets(hit.text);
+        const safeHay = safe.toLowerCase();
+        let at = phrase && safeHay.includes(phrase) ? safeHay.indexOf(phrase) : -1;
+        if (at < 0) {
+          for (const token of tokens) {
+            const found = safeHay.indexOf(token);
+            if (found >= 0 && (at < 0 || found < at)) at = found;
+          }
+        }
+        if (at < 0) {
+          const marker = safe.indexOf('[已脱敏]');
+          at = marker >= 0 ? marker : 0;
+        }
+        return `${prefixes[index]}${snippetAround(safe, at, snippetMax)}`;
+      });
+      const text = `${header}\n${lines.join('\n')}`;
+      if (text.length <= maxChars) return { ok: true, mode: 'query', scanned, matchCount: hits.length, text };
+    }
+  }
+  const fallbackSafe = redactMemorySecrets(top[0].text);
+  const markerAt = fallbackSafe.indexOf('[已脱敏]');
+  const fallback = `${headerFor(Math.min(1, top.length), true)}\n${snippetAround(fallbackSafe, markerAt >= 0 ? markerAt : 0, 60)}`;
+  return { ok: true, mode: 'query', scanned, matchCount: hits.length, text: fallback.slice(0, maxChars) };
 }
 
 /** Structural tool definition: no workspace package import is required. */
 export function makeRecallTool({ runtime, audit, getId, errorLine }) {
   return {
     name: RECALL_TOOL_NAME,
-    description: 'Read-only recall of earlier work omitted from tide checkpoints. Searches this session\'s original append-only history by literal keywords or reads one original event by seq. Use when a prior decision, user constraint, file path, command, error or unfinished task is missing or uncertain; do not guess or repeat work first.',
+    description: 'Read-only recall of earlier work omitted from tide checkpoints. Searches this session\'s original append-only history by literal keywords, identifier, path fragment or error code, or reads one original event by seq (seq 0 allowed). Before answering or acting on earlier decisions, completed work, constraints, files, commands, tests or versions, search first instead of guessing or repeating work. Returned snippets redact credential-shaped values.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
-        query: { type: 'string', description: 'Short literal keywords, identifier, path fragment or error code to find. Case-insensitive; multiple words are matched by rank.' },
-        seq: { type: 'integer', minimum: 1, description: 'Optional exact original event sequence to read instead of searching.' },
+        query: { type: 'string', description: 'Short literal keywords, Chinese terms, identifier, path fragment or error code to find. Case-insensitive; multiple words are matched by rank.' },
+        seq: { type: 'integer', minimum: 0, description: 'Optional exact original event sequence to read instead of searching; 0 is valid on rc.5 sessions.' },
         limit: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum ranked matches for query mode; default 6.' },
         max_chars: { type: 'integer', minimum: 200, maximum: 12000, description: 'Maximum returned text budget; default 4000, maximum 12000.' },
       },

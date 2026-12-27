@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.2.0 - 2026-12-28
+
+Memory-integrity and incremental-handoff release.
+
+- Make Tide's own deterministic digests, full memory cards and delta cards
+  opaque to later extraction. Previously a folded card was re-parsed as new
+  evidence, nesting provenance prefixes and inflating every section on each
+  round-trip. Headers, section titles, footers, provenance-prefixed lines and
+  quoted card blocks are now stripped or rejected; a three-generation
+  digest round-trip stays count-stable.
+- Preserve evidence time and trust in the ledger. Atoms track `firstSeq`,
+  `lastSeq` and `lastDirectSeq`; a checkpoint restatement no longer refreshes
+  the fact's time or closes a newer loop, while a genuinely later direct
+  completion still does. Exact normalized task equality is required.
+- Stop counting "confirmed the plan" as completed work (`已确认` removed from
+  the completion predicate), and classify full sentences before storage
+  clipping so a completion after character 520 is not lost.
+- Deliver compact deltas while an older memory card is still visible. Coverage
+  is tracked by keys of items actually rendered completely, not by a seq
+  watermark; a tight full card's omitted items remain eligible, and a delta's
+  mark stores cumulative coverage so it remains a baseline after older cards
+  are folded away. Delta stays `source.form:'snapshot'` with Tide metadata in
+  source fields; no second full card is stacked.
+- Add occurrence identity for reopened loops and repeated completions, keep a
+  bounded `closedLoops` history, and name the exact closed loop in the delta.
+  Closure coverage follows rendered closure keys rather than the resolved-loop
+  counter, so multiple closures that do not fit/complete in one delta arrive
+  in later deltas instead of being swallowed. Constraints and decisions also
+  key by their latest direct occurrence, so reversing a decision and later
+  restating the original is visible again.
+  A todo snapshot whose pending item later gains direct completion evidence is
+  re-rendered as “待核对” in the delta even when the todo snapshot itself did
+  not change.
+- Keep tight cards useful: truncate only the last visible line to the remaining
+  budget instead of dropping long priority sections, sort open loops by weight,
+  and preserve the first constraint and completed milestone at 600/800/1200
+  characters.
+- Recall improvements: accept event `seq: 0` from rc.5 logs, report only the
+  number of hits that actually fit in `max_chars`, redact the whole event
+  before taking a snippet (so a slice starting inside a long Bearer token or
+  PEM body cannot leak the tail), expand credential-shape coverage including
+  npm/Hugging Face/Google/PyPI forms, and state in the tool description to
+  search before answering or repeating earlier work.
+- Strip body-only delta remnants (closure lines, compact header text and
+  counters) even when a model summary drops the card header/footer, so a
+  closed task cannot be re-extracted as an open loop. Coverage fingerprints are
+  fixed-size hashes so long constraints are not repeatedly resent after key
+  clipping.
+- Add regressions for digest/card/delta round-trip idempotence, evidence time,
+  loop reopen/close/re-close occurrences, tight-card manifests, cumulative
+  visible-card coverage, todo reconciliation in deltas, seq-0 recall, honest
+  display counts, and long-token/PEM recall redaction. Backend suite now
+  passes 85 checks.
+
 ## 1.1.0 - 2026-12-28
 
 Memory-retention release.

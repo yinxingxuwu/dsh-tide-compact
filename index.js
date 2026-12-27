@@ -1,4 +1,4 @@
-// dsh-tide-compact — host half (v1.1.0)
+// dsh-tide-compact — host half (v1.2.0)
 // A self-contained, window-aware context guard for DeepSeek Harness 0.3.0-rc.5.
 //
 // Contract:
@@ -26,10 +26,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  MEMORY_VERSION, MEMORY_HEADER, RECALL_TOOL_NAME, emptyMemoryLedger,
+  MEMORY_VERSION, MEMORY_HEADER, TIDE_DIGEST_HEADER, RECALL_TOOL_NAME, emptyMemoryLedger,
   extractMemoryAnchors, mergeMemoryLedger, memorySummary, renderMemoryAnchor,
   estimateMemoryTokens, sanitizeMemoryLedger, collectCommittedCompactions, createNativeCompactionScanCache, MAX_TRACKED_COMPACTIONS,
-  makeRecallTool, recallSessionHistory,
+  makeRecallTool, recallSessionHistory, memoryClosureKeys,
 } from './memory.js';
 import { attachHostRuntime } from './bridge.js';
 
@@ -47,7 +47,7 @@ const TOGGLE_ROUTE = '/tide-compact/toggle';
 const COMPACT_ROUTE = '/tide-compact/compact';
 const COMMAND_NAME = 'tide';
 const LEVEL_LABELS = Object.freeze({ light: '轻量', standard: '标准', deep: '深度' });
-const DIGEST_HEADER = '[潮汐压缩 · TIDE-COMPACT · 确定性检查点]';
+const DIGEST_HEADER = TIDE_DIGEST_HEADER;
 const MEMORY_SOURCE_KIND = 'tide-compact-memory';
 const CORDIS_ORIGINAL = Symbol.for('cordis.original');
 // 0.4.0-rc.1's BasicCompactionEngine preamble. It mentions the summary tag in
@@ -960,8 +960,9 @@ export function apply(ctx, rawConfig = {}) {
     if (counters && cached?.session === session && cached.nodes === nodes
       && cached.contentGeneration === surface.contentGeneration
       && cached.replaceGeneration === surface.replaceGeneration
-      && cached.length === nodes.length) return cached.generation;
+      && cached.length === nodes.length) return cached.state;
     let generation = 0;
+    const visible = new Set();
     for (const seq of nodes) {
       let ev; try { ev = session.eventAt(seq); } catch { ev = undefined; }
       if (!ev || ev.type !== 'user/message') continue;
@@ -969,10 +970,15 @@ export function apply(ctx, rawConfig = {}) {
       if (source?.kind !== MEMORY_SOURCE_KIND) continue;
       const text = messageText(messageOfEvent(ev));
       const match = /\bG(\d+)[\]】]/.exec(text);
-      if (match) generation = Math.max(generation, Number(match[1]) || 0);
+      if (match) {
+        const g = Number(match[1]) || 0;
+        if (g > 0) visible.add(g);
+        generation = Math.max(generation, g);
+      }
     }
-    if (counters) st.memoryGenerationCache = { session, nodes, contentGeneration: surface.contentGeneration, replaceGeneration: surface.replaceGeneration, length: nodes.length, generation };
-    return generation;
+    const state = { generation, generations: [...visible].sort((a, b) => a - b) };
+    if (counters) st.memoryGenerationCache = { session, nodes, contentGeneration: surface.contentGeneration, replaceGeneration: surface.replaceGeneration, length: nodes.length, state };
+    return state;
   }
 
   function pendingMemoryHandoff(st, session, pendingMessageTokens = 0) {
@@ -990,12 +996,32 @@ export function apply(ctx, rawConfig = {}) {
       return null;
     };
     if (st.memoryHandoffPaused) return defer('awaiting-durable-session-flush');
-    const active = activeMemoryGeneration(session, st);
+    const visibleState = activeMemoryGeneration(session, st);
+    const active = visibleState.generation;
     if (active >= ledger.folds) return null;
-    // One cumulative card at a time. Until an older visible G card is itself
-    // folded, do not append another full copy after it. Once it is gone the
-    // next pre-step delivers the latest cumulative generation instead.
-    if (active > 0) return defer('older-anchor-still-visible', { activeGeneration: active });
+    // An older G card may still be visible in retained tail context. A full
+    // second copy would be wasteful, but suppressing all new information can
+    // hide a constraint folded after that card. Deliver a delta containing only
+    // item keys not completely rendered by the still-visible cards.
+    let delta = null;
+    if (active > 0) {
+      const visibleGenerations = visibleState.generations.length ? visibleState.generations : [active];
+      const marks = ledger.handoffMarks && typeof ledger.handoffMarks === 'object' ? ledger.handoffMarks : {};
+      const missing = visibleGenerations.filter(g => !marks[String(g)]);
+      if (missing.length) return defer('older-anchor-still-visible', { activeGeneration: active, visibleGenerations, missing });
+      const coveredKeys = new Set();
+      let baselineResolved = 0;
+      for (const g of visibleGenerations) {
+        const mark = marks[String(g)];
+        if (Array.isArray(mark.shown)) for (const key of mark.shown) if (typeof key === 'string' && key) coveredKeys.add(key);
+        baselineResolved = Math.max(baselineResolved, Math.max(0, Number(mark.resolvedLoops) || 0));
+      }
+      delta = {
+        coveredKeys,
+        visibleGenerations,
+        baselineResolved,
+      };
+    }
     if (!Number.isFinite(hard) || !Number.isFinite(total) || total >= hard) return defer('no-safe-hard-margin');
     // rc.5 claims this step's new inbox messages BEFORE pre-step, but admits
     // them only after next() returns. They are not in st.last.total yet. Count
@@ -1012,10 +1038,25 @@ export function apply(ctx, rawConfig = {}) {
     // the real message estimate. Iterate with that exact charge, shrinking if
     // needed, instead of refusing a card that would fit at a smaller size.
     while (allowedChars >= 600) {
-      text = renderMemoryAnchor(ledger, { maxChars: allowedChars, recallAvailable: memoryRuntime.recallReady });
-      if (!text) return null;
+      const manifest = new Set();
+      text = renderMemoryAnchor(ledger, { maxChars: allowedChars, recallAvailable: memoryRuntime.recallReady, manifest, ...(delta ?? {}) });
+      if (!text) {
+        if (delta) return defer('no-new-lines-since-visible-anchor', { activeGeneration: active });
+        return null;
+      }
       tokens = estimateMemoryTokens(text);
-      if (total + pendingTokens + tokens <= hard) return { generation: ledger.folds, text, tokens, chars: text.length, pendingTokens };
+      if (total + pendingTokens + tokens <= hard) return {
+        generation: ledger.folds, text, tokens, chars: text.length, pendingTokens,
+        delta: Boolean(delta),
+        ...(delta ? { baselineGenerations: delta.visibleGenerations, baselineGeneration: delta.visibleGenerations[delta.visibleGenerations.length - 1] } : {}),
+        manifest: [...manifest],
+        // A delta card inherits the coverage of the visible cards it extends,
+        // so its mark remains a complete baseline even after those older cards
+        // are folded away. Without cumulative coverage G3 would re-show G1.
+        coverageKeys: delta
+          ? [...new Set([...delta.coveredKeys, ...manifest])]
+          : [...new Set([...manifest, ...memoryClosureKeys(ledger)])],
+      };
       allowedChars = Math.min(allowedChars - 24, Math.floor(allowedChars * 0.92));
     }
     return defer('estimated-anchor-exceeds-hard-margin', { estimatedTokens: tokens, chars: text.length });
@@ -1028,11 +1069,42 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   function makeMemoryMessage(handoff) {
+    const baselineGenerations = Array.isArray(handoff.baselineGenerations) ? handoff.baselineGenerations : [];
     return deepFreezeMessage({
       id: randomUUID(), role: 'user',
       content: [{ type: 'text', text: handoff.text }],
-      source: { kind: MEMORY_SOURCE_KIND, form: 'snapshot', sections: [{ name: MEMORY_SOURCE_KIND, text: handoff.text }] },
+      source: {
+        kind: MEMORY_SOURCE_KIND,
+        // Keep the DSH ContextFormed form unchanged. delta is Tide metadata,
+        // not a new host context form; fork-cut/model-selection treat
+        // form==='snapshot' as a context snapshot.
+        form: 'snapshot',
+        delta: handoff.delta === true,
+        ...(baselineGenerations.length ? { baselineGenerations } : {}),
+        sections: [{ name: MEMORY_SOURCE_KIND, text: handoff.text }],
+      },
     });
+  }
+
+  function rememberHandoffMark(st, generation, shown = []) {
+    const ledger = st.memory;
+    if (!ledger || !(Number(generation) > 0)) return;
+    const marks = { ...(ledger.handoffMarks && typeof ledger.handoffMarks === 'object' ? ledger.handoffMarks : {}) };
+    marks[String(generation)] = {
+      throughSeq: Math.max(0, Number(ledger.maxSeq) || 0),
+      resolvedLoops: Math.max(0, Number(ledger.resolvedLoops) || 0),
+      shown: [...new Set((Array.isArray(shown) ? shown : []).filter(key => typeof key === 'string' && key).map(key => key.slice(0, 300)))].slice(-500),
+    };
+    const generations = Object.keys(marks).map(Number).filter(n => Number.isInteger(n) && n > 0).sort((a, b) => a - b).slice(-32);
+    const trimmed = {};
+    for (const g of generations) trimmed[String(g)] = marks[String(g)];
+    const next = { ...ledger, handoffMarks: trimmed };
+    st.memory = next;
+    const error = writeAtomic(memoryFileFor(st.id), JSON.stringify(next), true);
+    if (error) {
+      st.memoryPersistError = error;
+      audit('memory-handoff-mark-error', { session: st.id.slice(0, 12), generation, error }, 'warn');
+    } else st.memoryPersistError = null;
   }
 
   async function attachMemoryHandoff(decision, payload, st) {
@@ -1049,9 +1121,11 @@ export function apply(ctx, rawConfig = {}) {
     const handoff = pendingMemoryHandoff(st, session, pendingTokens);
     if (!handoff) return decision;
     const message = makeMemoryMessage(handoff);
-    audit('memory-handoff-attached', { session: st.id.slice(0, 12), generation: handoff.generation, chars: handoff.chars, estimatedTokens: handoff.tokens, total: st.last?.total, pendingTokens: handoff.pendingTokens, hard: st.last?.hard, phase: st.last?.phase });
+    rememberHandoffMark(st, handoff.generation, handoff.coverageKeys);
+    const baselineGenerations = Array.isArray(handoff.baselineGenerations) ? handoff.baselineGenerations : [];
+    audit('memory-handoff-attached', { session: st.id.slice(0, 12), generation: handoff.generation, delta: handoff.delta === true, baselineGeneration: handoff.baselineGeneration ?? null, baselineGenerations, manifestKeys: Array.isArray(handoff.manifest) ? handoff.manifest.length : 0, chars: handoff.chars, estimatedTokens: handoff.tokens, total: st.last?.total, pendingTokens: handoff.pendingTokens, hard: st.last?.hard, phase: st.last?.phase });
     st.memoryNotice = null;
-    st.memoryDelivery = { generation: handoff.generation, at: Date.now(), messageId: message.id, chars: handoff.chars, estimatedTokens: handoff.tokens, pendingMessageTokens: handoff.pendingTokens, status: 'attached-to-pre-step' };
+    st.memoryDelivery = { generation: handoff.generation, delta: handoff.delta === true, baselineGeneration: handoff.baselineGeneration ?? null, baselineGenerations, at: Date.now(), messageId: message.id, chars: handoff.chars, estimatedTokens: handoff.tokens, pendingMessageTokens: handoff.pendingTokens, status: 'attached-to-pre-step' };
     return { ...decision, messages: [...decision.messages, message] };
   }
 
