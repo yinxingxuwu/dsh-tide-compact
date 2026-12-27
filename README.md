@@ -1,5 +1,7 @@
 # Tide Compact · `dsh-tide-compact`
 
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
 ## 中文介绍
 
 **Tide Compact（潮汐压缩）** 是面向 **DeepSeek Harness 0.4.0-rc.1** 的开源上下文压缩守卫。它面向长对话和长任务：在每次模型步骤前保守估算上下文压力，需要时通过 DSH 原生事务压缩旧历史，并尽量保住后续仍然有效的约束、决策和未结事项。
@@ -29,13 +31,13 @@ Tide 做的是**同一会话内的压缩连续性**，不是跨会话长期记�
 已发布到 npm，可直接安装：
 
 ```sh
-dsh plugin add dsh-tide-compact
+dsh plugin --profile web add dsh-tide-compact
 ```
 
 也可以从 GitHub 安装：
 
 ```sh
-dsh plugin add github:yinxingxuwu/dsh-tide-compact
+dsh plugin --profile web add github:yinxingxuwu/dsh-tide-compact
 ```
 
 安装或升级后如果没有热载，重启 DSH。打开 **设置 → Tide Compact** 查看状态；默认是 dry-run。确认无冲突后关闭 dry-run，并建议在新会话中验证 provider 已切换到 `dsh-tide-compact/compaction`。Tide 只覆盖随宿主提供的 `standard` preset，不改其它自定义 preset。
@@ -101,13 +103,13 @@ From the DSH plugin manager or DSH CLI, install directly from the public GitHub
 repository:
 
 ```sh
-dsh plugin add github:yinxingxuwu/dsh-tide-compact
+dsh plugin --profile web add github:yinxingxuwu/dsh-tide-compact
 ```
 
 From the npm registry:
 
 ```sh
-dsh plugin add dsh-tide-compact
+dsh plugin --profile web add dsh-tide-compact
 ```
 
 Restart DSH if your installation does not hot-load the plugin. Open

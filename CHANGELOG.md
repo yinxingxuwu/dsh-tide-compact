@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2 - 2026-12-27
+
+Plugin marketplace submission release. No runtime behavior change.
+
+- Add the required DSH Plugin marketplace listing authorization statement to
+  README.md with a link to https://dsh-plugin.org/.
+- Use the full `dsh plugin --profile web add ...` installation command form
+  for npm and GitHub sources.
+- Refresh runtime version labels to match the package version.
+
 ## 1.0.1 - 2026-12-27
 
 Documentation release. No runtime behavior change.
