@@ -179,6 +179,13 @@ for (const key of Object.keys(DICTS.zh)) {
   assert.equal(typeof DICTS.en[key], 'string', `en.${key}`);
   assert.ok(DICTS.zh[key].length > 0 && DICTS.en[key].length > 0, `non-empty ${key}`);
 }
+assert.equal(Object.values(DICTS.zh).some(value => value.includes('原生摘要')), false, 'settings no longer call Tide work native summarization');
+assert.match(DICTS.zh.phaseSummarizing, /潮汐正在做模型摘要/);
+assert.match(DICTS.en.phaseSummarizing, /^Tide model summarization/);
+assert.match(DICTS.zh.phaseSummarized, /潮汐摘要完成/);
+assert.match(DICTS.en.phaseSummarized, /^Tide summarization finished/);
+assert.match(DICTS.zh.ownershipInstalled, /自定义 preset/);
+assert.match(DICTS.en.ownershipInstalled, /custom preset/);
 assert.match(phaseLabel('manual-degraded', zh), /手动尝试完成/);
 assert.doesNotMatch(phaseLabel('manual-degraded', zh), /舒适区/);
 assert.match(phaseLabel('manual-degraded', en), /Manual attempt done/);
@@ -462,9 +469,17 @@ assert.equal(vmState.ownershipTone, 'muted'); assert.match(vmState.ownershipText
 many.capabilities = { engineOwner: 'installed' };
 vmState = buildViewModel(many, zh, false);
 assert.equal(vmState.ownershipTone, 'warn'); assert.match(vmState.ownershipText, /installed.*旧会话/);
-many.capabilities = { engineOwner: 'tide', pressureOwner: 'tide', pressureArmed: true };
-vmState = buildViewModel(many, zh, false);
-assert.equal(vmState.ownershipTone, 'ok'); assert.match(vmState.ownershipText, /潮汐接管（已武装.*compact.*宿主通用名/);
+ many.capabilities = { engineOwner: 'tide', pressureOwner: 'tide', pressureArmed: true, engineVersion: '1.0.0', engineMode: 'preset-service', ordinaryPressurePolicy: 'tide-host-guard', modelSwitchRecovery: 'inherited-basic', overflowRecovery: 'inherited-basic' };
+ vmState = buildViewModel(many, zh, false);
+  assert.equal(vmState.ownershipTone, 'ok'); assert.match(vmState.ownershipText, /^普通自动压力：潮汐接管（已武装.*宿主 UI 的命令\/进度标题/);
+  assert.match(vmState.recoveryText, /模型切换 \/ overflow 恢复：继承官方 Basic \/ 继承官方 Basic/);
+  assert.match(vmState.recoveryText, /TideEngine 实例 1\.0\.0.*旧实例/);
+  const enArmed = buildViewModel(many, en, false);
+  assert.match(enArmed.ownershipText, /^Ordinary automatic pressure: Tide owns it \(armed.*host UI command\/progress title/);
+  assert.match(enArmed.recoveryText, /Model-switch \/ overflow recovery: inherited official Basic \/ inherited official Basic/);
+  many.capabilities = { engineOwner: 'tide', pressureOwner: 'tide', pressureArmed: false, ordinaryPressurePolicy: 'tide-host-guard' };
+  vmState = buildViewModel(many, zh, false);
+  assert.notEqual(vmState.ownershipTone, 'ok'); assert.match(vmState.ownershipText, /归属未知/, 'contradictory armed flag is never displayed as armed');
 const virgin = structuredClone(v4);
 virgin.sessions = [{ id: 'session-new-never-guarded', running: false, manualRequest: null, stats: { checks: 0, over: 0, pruned: 0, summarized: 0, fallback: 0, manual: 0 }, last: null }];
 vmState = buildViewModel(virgin, zh, false);

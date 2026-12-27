@@ -1,7 +1,7 @@
 {
   "name": "dsh-tide-compact",
-  "version": "1.2.1",
-  "description": "潮汐压缩 Tide Compact：面向 DeepSeek Harness 0.4.0-rc.1 的原生自动上下文压缩守卫。三层护栏、确定性摘录兜底、幂等记忆卡与增量交付、证据时间生命周期、已完成进展保留、脱敏原文只读召回；默认 dry-run，可观测、可审计。",
+  "version": "1.2.2",
+  "description": "潮汐压缩 Tide Compact：面向 DeepSeek Harness 0.4.0-rc.1 的原生自动上下文压缩守卫。三层护栏、确定性摘录兜底、fork 继承重建、幂等记忆卡与增量交付、证据时间生命周期、线性凭据脱敏、已完成进展保留与脱敏原文只读召回；默认 dry-run，可观测、可审计。",
   "license": "MIT",
   "author": "PWater",
   "type": "module",

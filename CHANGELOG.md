@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.2.2 - 2026-12-28
+
+Audit-hardening release. No new compaction policy.
+
+- **Linear credential redaction (security).** Bound URL scheme length and
+  delimiter-anchor URL basic-auth redaction so a 200k no-space token, dense
+  repeated `http://x` runs, or a long token glued to preceding text no longer
+  causes quadratic backtracking on the pre-step or `tide_recall` path. Redact before
+  truncation everywhere (including the recall event-size cap), handle empty
+  usernames and `/` in passwords, add Slack `xox?-`, quoted secrets with
+  spaces, multi-value Cookie/Set-Cookie headers, `redis://:pass@host` and
+  additional token/session keys.
+- **Fork/side/rewind memory continuity.** A seeded child session rebuilds its
+  derived ledger from the whole inherited compaction prefix instead of only
+  the newest eight. Visible parent cards without this session's
+  `handoffMarks` no longer defer updates indefinitely: the newest marked
+  visible card is the cumulative baseline; if none is marked, Tide sends one
+  full baseline. Marks keep only the visible baseline(s) plus the new card
+  instead of 32 cumulative copies; shown coverage cap rises from 500 to 2000.
+- **Chronological display.** Constraints, decisions, completed items and loops
+  show the latest direct sequence; a restatement/re-completion is marked
+  `再次直接确认（原 seq N）` so an old `seq` cannot make a current decision look
+  earlier.
+- **No second-order re-ingestion.** Headerless/single-line quoted card content
+  (instruction, todo, decision, footer, disclaimer, old delta note) is removed
+  before statement splitting; `tide_recall` results are never extracted as new
+  error/completion atoms.
+- **Reload safety and bounds.** Persist a verified classification on
+  completion atoms so clipping the evidence words does not erase valid
+  completions on reload; sanitize enforces every ledger LIMIT; a low-trust
+  checkpoint restatement cannot resurrect a closed loop; direct reopen still
+  works.
+- **Persistence ordering.** Corrupt sidecars emit an audit event instead of
+  failing silently. A failed memory sidecar write rolls back the in-memory
+  merge and stops reconciliation instead of recording the fold as durable.
+  Reconciliation advances its durable watermark only after the session flush.
+- **UI disclosure.** Settings now disclose that model-switch/overflow recovery
+  remain inherited official Basic, show the visible TideEngine instance
+  version/mode with a hot-reload note, qualify the `installed` guidance for
+  custom presets, handle contradictory/unknown ownership fields neutrally, and
+  wrap long phase text. `compact` in the chat is formally described as the
+  host UI command/progress title (`message.compaction.commandTitle`), not a
+  transaction or provider name.
+- Backend suite now passes 90 checks; client action tests and real DSH
+  0.4.0-rc.1 compatibility are rerun before release.
+
 ## 1.2.1 - 2026-12-28
 
 Wording-only patch; no compaction or memory behavior change.

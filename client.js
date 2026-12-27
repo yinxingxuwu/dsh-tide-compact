@@ -1,4 +1,4 @@
-// dsh-tide-compact — client half (v1.2.1)
+// dsh-tide-compact — client half (v1.2.2)
 // Adds 「设置 → 潮汐压缩」: live switch, simple strategy levels, a read-only
 // status view and an explicit one-shot "compress before my next send" queue.
 // Host state: GET /tide-compact/state; POST toggle / compact.
@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const STATE_URL = '/tide-compact/state';
     const TOGGLE_URL = '/tide-compact/toggle';
     const COMPACT_URL = '/tide-compact/compact';
-    const VERSION_FALLBACK = '1.2.1';
+    const VERSION_FALLBACK = '1.2.2';
 
     const DICTS = {
       zh: {
@@ -100,11 +100,16 @@ window.__ModuleLoader__.load({
         phaseModelFallback: '潮汐模型摘要未成功 · 正在检查摘录兜底…',
         phaseFallbackRetry: '潮汐摘录兜底未成功 · 正在处理…',
         phaseUnknown: '状态未知或正在处理 · 请查看实时状态或审计',
-        ownershipTide: '自动压力：潮汐接管（已武装；聊天卡里的 compact 是宿主通用名）',
+        ownershipTide: '普通自动压力：潮汐接管（已武装；聊天里的 compact 是宿主 UI 的命令/进度标题，不代表 provider 归属）',
         ownershipTideFallback: '引擎属于潮汐，但当前试运行／停用：普通压力交还官方内核',
         ownershipTideOff: '引擎属于潮汐；继承的自动压力已配置为关闭',
-        ownershipInstalled: '当前仍报告 installed（旧会话或旧 revision）；重启／新根会话后才会切到 Tide',
+        ownershipInstalled: '当前仍报告 installed：可能是旧会话、旧 revision 或自定义 preset；只有被 Tide bundle 覆盖的 preset 重启／新开根会话才切到 Tide，自定义 preset 需单独配置 provider',
         ownershipNone: '未发现压缩引擎；潮汐守卫会按硬线拦截',
+        ownershipUnknown: '归属未知：状态字段缺失或来自不兼容版本，请查看 Host 状态或审计',
+        recoveryInherited: '继承官方 Basic',
+        recoveryDisabled: '已配置关闭',
+        recoveryLine: '模型切换 / overflow 恢复：{modelSwitch} / {overflow} · 可见 TideEngine 实例 {engineVersion}（{engineMode}）{stale}',
+        engineStaleNote: ' · 该会话仍持有热载前加载的旧实例；完整重启或新会话后重载',
         stopLine: '停止原因：{reason}',
         baselineUsage: '供给端 usage',
         baselineEstimated: '本地估算',
@@ -200,11 +205,16 @@ window.__ModuleLoader__.load({
         phaseModelFallback: 'Tide model summary unsuccessful · checking extractive fallback…',
         phaseFallbackRetry: 'Tide extractive fallback unsuccessful · still handling…',
         phaseUnknown: 'Unknown or in-progress state · check live status or audit',
-        ownershipTide: 'Automatic pressure: Tide owns it (armed; “compact” in chat is the host transaction label)',
+        ownershipTide: 'Ordinary automatic pressure: Tide owns it (armed; “compact” in chat is the host UI command/progress title, not provider ownership)',
         ownershipTideFallback: 'Engine is Tide-owned but dry-run/disabled: ordinary pressure handed back to the official core',
         ownershipTideOff: 'Engine is Tide-owned; inherited automatic pressure is configured off',
-        ownershipInstalled: 'Still reporting installed (old session or revision); restart/new root session switches to Tide',
+        ownershipInstalled: 'Still reporting installed: could be an old session, old revision or a custom preset; only presets covered by the Tide bundle switch after restart/new root session; custom presets need their own provider configuration',
         ownershipNone: 'No compaction engine found; the Tide guard still blocks at its hard line',
+        ownershipUnknown: 'Ownership unknown: status fields are missing or from an incompatible version; check Host state or audit',
+        recoveryInherited: 'inherited official Basic',
+        recoveryDisabled: 'disabled by config',
+        recoveryLine: 'Model-switch / overflow recovery: {modelSwitch} / {overflow} · visible TideEngine instance {engineVersion} ({engineMode}){stale}',
+        engineStaleNote: ' · this session still holds the instance loaded before hot reload; restart or a new session reloads it',
         stopLine: 'Stopped because: {reason}',
         baselineUsage: 'provider usage',
         baselineEstimated: 'local estimate',
@@ -300,9 +310,24 @@ window.__ModuleLoader__.load({
       const capabilities = (state && state.capabilities) || null;
       const engineOwner = capabilities && capabilities.engineOwner;
       const pressureOwner = capabilities && capabilities.pressureOwner;
-      const ownershipKey = engineOwner === 'tide' ? (pressureOwner === 'tide' ? 'ownershipTide' : pressureOwner === 'official-fallback' ? 'ownershipTideFallback' : 'ownershipTideOff') : engineOwner === 'installed' ? 'ownershipInstalled' : engineOwner === 'none' ? 'ownershipNone' : '';
+      const pressureArmed = capabilities && capabilities.pressureArmed === true;
+      const pressurePolicy = capabilities && capabilities.ordinaryPressurePolicy;
+      const ownershipKey = engineOwner === 'tide'
+        ? (pressurePolicy === 'none' ? 'ownershipTideOff'
+          : pressureOwner === 'tide' && pressureArmed ? 'ownershipTide'
+            : pressureOwner === 'official-fallback' && !pressureArmed ? 'ownershipTideFallback'
+              : 'ownershipUnknown')
+        : engineOwner === 'installed' ? 'ownershipInstalled' : engineOwner === 'none' ? 'ownershipNone' : 'ownershipUnknown';
       const ownershipText = ownershipKey ? t(ownershipKey) : '';
-      const ownershipTone = engineOwner === 'tide' && pressureOwner === 'tide' ? 'ok' : engineOwner === 'installed' || engineOwner === 'none' ? 'warn' : 'muted';
+      const ownershipTone = ownershipKey === 'ownershipTide' ? 'ok' : engineOwner === 'installed' || engineOwner === 'none' || ownershipKey === 'ownershipUnknown' ? 'warn' : 'muted';
+      const recoveryLabel = value => value === 'inherited-basic' ? t('recoveryInherited') : value === 'disabled-by-config' ? t('recoveryDisabled') : (value || '—');
+      const recoveryText = capabilities ? fill(t('recoveryLine'), {
+        modelSwitch: recoveryLabel(capabilities.modelSwitchRecovery),
+        overflow: recoveryLabel(capabilities.overflowRecovery),
+        engineVersion: capabilities.engineVersion || '—',
+        engineMode: capabilities.engineMode || '—',
+        stale: capabilities.engineVersion && capabilities.engineVersion !== version ? t('engineStaleNote') : '',
+      }) : '';
       const LEVELS = ['light', 'standard', 'deep'];
       const level = state && LEVELS.includes(state.level) ? state.level : 'standard';
       const levelSupported = !!(state && state.features && state.features.levels === true && Array.isArray(state.levels) && LEVELS.every(id => state.levels.includes(id)));
@@ -361,7 +386,7 @@ window.__ModuleLoader__.load({
       }) : [];
       return {
         enabled, dryRun, dryRunSupported: !!(state && typeof state.dryRun === 'boolean'), version, versionText: 'v' + version, badgeKey, badgeText, statusKey,
-        eyebrowText: fill(t('eyebrow'), { version }), liveText, modeText: dryRun ? t('dryModeOn') : t('dryModeOff'), configText, engineText, ownershipText, ownershipTone, sessions, busyAction,
+        eyebrowText: fill(t('eyebrow'), { version }), liveText, modeText: dryRun ? t('dryModeOn') : t('dryModeOff'), configText, engineText, recoveryText, ownershipText, ownershipTone, sessions, busyAction,
         level, levelLabel, levelSupported, levelOptions, levelHintText, manualSupported,
         pathsText: state ? fill(t('paths'), { state: (state.paths && state.paths.stateFile) || 'state.json', audit: (state.paths && state.paths.auditFile) || 'audit.log' }) : '',
       };
@@ -543,16 +568,16 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', style: retryStyle, disabled: busy, onClick: refresh, 'aria-label': t('retry') }, t('retry'))),
             vm.manualSupported ? h('p', { style: { ...tiny, margin: '0 0 10px' }, 'data-tide-compact-manual-hint': 'true' }, t('manualHint')) : null,
             vm.sessions.length === 0 ? h('p', { style: { ...tiny, margin: 0 } }, t('noSessions')) : vm.sessions.map(s => h('div', { key: s.sessionKey, style: sessionCard, 'data-tide-compact-session': s.sessionKey },
-              h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 13, fontWeight: 600 } },
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, fontSize: 13, fontWeight: 600 } },
                 h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, fill(t('sessionLabel'), { id: s.id })),
-                h('span', { style: { color: s.phase === 'blocked' || s.phase === 'error' ? errorColor : s.phase === 'ok' ? success : warning } }, s.phaseText)),
+                h('span', { style: { minWidth: 0, overflowWrap: 'anywhere', color: s.phase === 'blocked' || s.phase === 'error' ? errorColor : s.phase === 'ok' ? success : warning } }, s.phaseText)),
               s.hasNumbers ? h('div', { style: { ...tiny, color: textPrimary, marginTop: 5 } }, s.nowText) : null,
               s.budgetText ? h('div', { style: tiny }, s.budgetText) : null,
               s.baselineText ? h('div', { style: tiny }, s.baselineText) : null,
               h('div', { style: { ...tiny, marginTop: 4, ...mono } }, s.statsText),
               s.warningText ? h('div', { style: { ...tiny, color: warning, marginTop: 5, wordBreak: 'break-word' }, 'data-tide-compact-warning': 'true' }, s.warningText) : null,
               s.stopText ? h('div', { style: { ...tiny, opacity: 0.82 } }, s.stopText) : null,
-              s.errorText ? h('div', { style: { ...tiny, color: errorColor, marginTop: 4 } }, s.errorText) : null,
+              s.errorText ? h('div', { style: { ...tiny, color: errorColor, marginTop: 4, overflowWrap: 'anywhere' } }, s.errorText) : null,
               vm.manualSupported ? h('div', { style: { marginTop: 9 } },
                 h('button', { type: 'button', 'data-tide-compact-manual': s.sessionKey, disabled: busy || s.manualDisabled, title: s.manualHintText, onClick: () => queueCompact(s.sessionKey), style: { ...retryStyle, cursor: busy || s.manualDisabled ? 'default' : 'pointer', opacity: busy || s.manualDisabled ? 0.62 : 1 } }, s.manualLabel),
                 s.manualDisabledReason ? h('div', { style: { ...tiny, marginTop: 4 } }, s.manualDisabledReason) : null,
@@ -561,6 +586,7 @@ window.__ModuleLoader__.load({
             h('h3', { style: sectionTitle }, t('configTitle')),
             h('p', { style: { ...tiny, margin: '0 0 5px' } }, vm.configText),
             h('p', { style: { ...tiny, margin: 0 } }, vm.engineText),
+            vm.recoveryText ? h('p', { style: { ...tiny, margin: '5px 0 0' }, 'data-tide-compact-recovery': 'true' }, vm.recoveryText) : null,
             vm.ownershipText ? h('p', { style: { ...tiny, margin: '5px 0 0', color: vm.ownershipTone === 'ok' ? success : vm.ownershipTone === 'warn' ? warning : textSecondary }, 'data-tide-compact-ownership': vm.ownershipTone }, vm.ownershipText) : null),
           h('p', { style: { margin: '16px 0 0', fontSize: 12, lineHeight: 1.6, color: textSecondary, wordBreak: 'break-all' } }, vm.pathsText),
           h('p', { style: { margin: '6px 0 0', fontSize: 12, lineHeight: 1.6, color: textSecondary, opacity: 0.8 } }, t('version') + ' ' + vm.versionText + ' · ' + t('footer'))));

@@ -1,4 +1,4 @@
-// dsh-tide-compact — memory half (v1.2.1)
+// dsh-tide-compact — memory half (v1.2.2)
 //
 // Two deliberately separate ideas:
 //   1. A bounded, derived memory anchor distilled from committed compactions.
@@ -30,6 +30,7 @@ const LIMITS = Object.freeze({
   artifacts: 160,
   commands: 100,
   errors: 60,
+  todos: 80,
 });
 
 const DECISION_RE = /(决定|结论|最终|采用|改成|改为|已改|已经|已完成|完成|修好|通过|验证|确认|根因|发现|保留|不再|必须|不能|不要|禁止|只认|关键|结果|失败|成功|已部署|已上线|已恢复|已写入|已修复|resolved|fixed|passed|failed|decided|adopted|changed to|root cause|conclusion|verified|implemented|completed|deployed|preserved|must not|do not)/i;
@@ -109,15 +110,31 @@ export function redactMemorySecrets(text) {
   let s = finiteText(text);
   const redacted = '[已脱敏]';
   s = s.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '‹私钥已脱敏›');
-  s = s.replace(/\b(?:sk|rk|pk)[-_](?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}\b/gi, redacted);
-  s = s.replace(/\b(?:ghp|gho|ghu|ghs|github_pat|xox[baprs])_[A-Za-z0-9_-]{8,}\b/g, redacted);
-  s = s.replace(/\bnpm_[A-Za-z0-9]{16,}\b/g, redacted);
-  s = s.replace(/\b(?:hf|glpat|dop_v1|pypi)[_-][A-Za-z0-9_-]{12,}\b/gi, redacted);
-  s = s.replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, redacted);
-  s = s.replace(/\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b/g, redacted);
-  s = s.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{8,}/gi, `$1 ${redacted}`);
-  s = s.replace(/((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|auth(?:orization)?|client[_ -]?secret|secret|password|passwd|pwd|private[_ -]?key|cookie)\s*["']?\s*[:=]\s*["']?)(?!\[已脱敏\])[^\s"',;]{6,}/gi, `$1${redacted}`);
-  s = s.replace(/([a-z][a-z0-9+.-]*:\/\/[^:\/\s]+:)([^@\s\/]+)(@)/gi, `$1${redacted}$3`);
+  // Deliberately no leading word boundary on token prefixes: a token glued to
+  // a preceding word character (common in unbroken build/base64 output) is
+  // still a secret and must not evade redaction.
+  s = s.replace(/(?:sk|rk|pk)[-_](?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}\b/gi, redacted);
+  s = s.replace(/(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_-]{6,}\b/g, redacted);
+  s = s.replace(/xox[a-z]-[A-Za-z0-9-]{8,}\b/g, redacted);
+  s = s.replace(/npm_[A-Za-z0-9]{16,}\b/g, redacted);
+  s = s.replace(/(?:hf|glpat|dop_v1|pypi)[_-][A-Za-z0-9_-]{12,}\b/gi, redacted);
+  s = s.replace(/AIza[0-9A-Za-z_-]{20,}\b/g, redacted);
+  s = s.replace(/(?:AKIA|ASIA)[A-Z0-9]{12,}\b/g, redacted);
+  s = s.replace(/(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{4,}/gi, `$1 ${redacted}`);
+  // Redact a whole Cookie / Set-Cookie header: cookies often hold several
+  // session values after the first ';', which the generic key=value pass
+  // would leave behind.
+  s = s.replace(/\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/gi, `$1: ${redacted}`);
+  // Quoted values may contain spaces. Handle them before the unquoted pass.
+  s = s.replace(/((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|id[_ -]?token|auth(?:orization)?|client[_ -]?secret|secret|password|passwd|pwd|private[_ -]?key|cookie|session(?:id)?|csrf(?:token)?|xsrf(?:token)?|jwt|token)\s*["']?\s*[:=]\s*["'])(?!\[已脱敏\]|(?:Bearer|Basic)\s+\[已脱敏\])[^"'\r\n]{4,}(["'])/gi, `$1${redacted}$2`);
+  s = s.replace(/((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|id[_ -]?token|auth(?:orization)?|client[_ -]?secret|secret|password|passwd|pwd|private[_ -]?key|cookie|session(?:id)?|csrf(?:token)?|xsrf(?:token)?|jwt|token)\s*["']?\s*[:=]\s*["']?)(?!\[已脱敏\]|(?:Bearer|Basic)\s+\[已脱敏\])[^\s"',;]{4,}/gi, `$1${redacted}`);
+  // Scheme length is bounded. Without the bound, searching a long token with
+  // no "://" backtracks from every letter and is quadratic in the input size.
+  // Userinfo may have an empty username and may contain '/' before '@'.
+  // A preceding delimiter/lookbehind keeps nested scheme-like substrings in a
+  // dense run ("http://xhttp://x...") from each starting a quadratic retry.
+  // The password part may include '/' and still has no fixed upper bound.
+  s = s.replace(/(?<![a-z0-9+./-])([a-z][a-z0-9+.-]{0,31}:\/\/[^:\/\s@]*:)([^@\s]+)(@)/gi, `$1${redacted}$3`);
   return s;
 }
 
@@ -163,9 +180,10 @@ function plainMessageText(message) {
 function flattenText(value, limit = MAX_RECALL_EVENT_CHARS, out = { text: '', more: false }, depth = 0) {
   if (out.text.length >= limit || depth > 14 || value === null || value === undefined) return out;
   if (typeof value === 'string') {
+    const safe = redactMemorySecrets(value);
     const remaining = limit - out.text.length;
-    if (value.length > remaining) out.more = true;
-    out.text += value.slice(0, remaining);
+    if (safe.length > remaining) out.more = true;
+    out.text += safe.slice(0, remaining);
     return out;
   }
   if (typeof value !== 'object') return out;
@@ -198,6 +216,10 @@ function statements(text) {
     if (inFence) continue;
     line = line.replace(/^\s*(?:[-*+>]|\d+[.)、])\s+/, '').replace(/^#{1,6}\s+/, '').trim();
     if (!line || /^<\/?compacted-summary>$/.test(line)) continue;
+    // A model summary can quote a single Tide card line without the header
+    // or footer. Drop the whole bullet (including any semicolon tail) before
+    // splitting, so provenance/disclaimer fragments cannot become new atoms.
+    if (/^\[(?:seq\s+\d+(?:\s*·[^\]]*)?|已关闭\s*·|相对此前已显示状态\]|(?:待办|进行中|已完成|待核对))/.test(line)) continue;
     // Chinese sentence punctuation is a strong boundary. English full stops
     // are split only before whitespace + an uppercase/digit/backtick token, so
     // versions such as v0.5.0 and paths stay intact.
@@ -308,7 +330,7 @@ function walkToolArguments(value, seq, tool, batch, depth = 0) {
       for (const item of todos) {
         if (item.status !== 'completed') continue;
         const detail = completionScore(item.content, { trustedStatus: true });
-        (batch.completed ??= []).push({ seq, text: clipStored(item.content, 520), weight: Math.max(4, detail), source: 'todo' });
+        (batch.completed ??= []).push({ seq, text: clipStored(item.content, 520), weight: Math.max(4, detail), source: 'todo', verified: true });
       }
     }
   }
@@ -383,9 +405,10 @@ function stripTideDerivedBlocks(text) {
 function isDerivedMemoryLine(statement) {
   const s = cleanInline(statement);
   if (!s) return false;
-  if (/^\[seq\s+\d+\s*·/.test(s)) return true;
+  if (/^\[seq\s+\d+(?:\s*·[^\]]*)?\]/.test(s)) return true;
   if (/^\[(?:已关闭\s*·|相对此前已显示状态\])/.test(s)) return true;
-  if (/^(?:此前可见锚点（|若那些旧卡已被折叠，)/.test(s)) return true;
+  if (/^\[(?:待办|进行中|已完成|待核对)/.test(s)) return true;
+  if (/^(?:此前可见锚点（|若那些旧卡已被折叠，|可能已被后续操作更新或推翻，冲突时以较新消息|需要旧原文、准确细节或遗漏内容时，|需要完整背景、旧原文或准确细节时，|见完成进展与原始日志。?)/.test(s)) return true;
   if (/^【潮汐记忆锚点/.test(s) || s.startsWith(TIDE_DIGEST_HEADER)) return true;
   if (MEMORY_SECTION_TITLE_RE.test(s)) return true;
   return /^(?:这些只是(?:增量)?线索。|以下是从已折叠旧记录中|已保全 \d+ 个折叠事件|这是零模型的摘录式检查点|已把当前视图里较早的|被折叠内容统计：|涉及的工具：|…（检查点因长度上限截断）)/.test(s);
@@ -438,7 +461,7 @@ export function extractMemoryAnchors(session, seqs) {
             const doneKey = `cp:done:${parts.doneText.toLowerCase()}`;
             if (!seenStatement.has(doneKey)) {
               seenStatement.add(doneKey);
-              batch.completed.push({ seq, text: clipStored(parts.doneText, 520), weight: doneScore, source: 'checkpoint' });
+              batch.completed.push({ seq, text: clipStored(parts.doneText, 520), weight: doneScore, source: 'checkpoint', verified: true });
             }
             if (parts.mixed && parts.openText && (OPEN_RE.test(parts.openText) || REMAINING_RE.test(parts.openText))) {
               const openKey = `cp:loop:${parts.openText.toLowerCase()}`;
@@ -497,7 +520,7 @@ export function extractMemoryAnchors(session, seqs) {
           const doneKey = `a:done:${parts.doneText.toLowerCase()}`;
           if (!seenStatement.has(doneKey)) {
             seenStatement.add(doneKey);
-            batch.completed.push({ seq, text: clipStored(parts.doneText, 520), weight: doneScore, source: 'assistant' });
+            batch.completed.push({ seq, text: clipStored(parts.doneText, 520), weight: doneScore, source: 'assistant', verified: true });
             added += 1;
           }
           if (parts.mixed && parts.openText && (OPEN_RE.test(parts.openText) || REMAINING_RE.test(parts.openText))) {
@@ -526,6 +549,10 @@ export function extractMemoryAnchors(session, seqs) {
       const flat = flattenText(message?.content, 24_000);
       const callId = message?.callId ?? message?.toolCallId ?? ev.data?.callId ?? ev.data?.toolCallId;
       const resultTool = callId !== undefined && callId !== null ? (toolNamesByCallId.get(String(callId)) ?? '') : '';
+      // Recalling earlier errors must not create a new error atom from the
+      // recall output itself. Otherwise every later fold nests a copy of the
+      // recalled excerpt with another provenance prefix.
+      if (resultTool === RECALL_TOOL_NAME || /^潮汐原文召回[:：]/.test(flat.text.trimStart())) continue;
       // Only shell/execution tools can yield command verification evidence.
       // A read/grep/apply_patch result merely quotes source/docs and must not
       // turn an "已发布" mention into proof that work landed.
@@ -544,7 +571,7 @@ export function extractMemoryAnchors(session, seqs) {
           continue;
         }
         if (canCaptureSuccess && capturedSuccesses < 5 && isToolVerificationLine(line)) {
-          batch.completed.push({ seq, text: clipStored(line, 280), weight: 7, source: 'tool' });
+          batch.completed.push({ seq, text: clipStored(line, 280), weight: 7, source: 'tool', verified: true });
           capturedSuccesses += 1;
         }
       }
@@ -639,6 +666,7 @@ function keepAtoms(existing, incoming, limit, { chronological = true, recentShar
       firstSeq: Math.min(Number(previous?.firstSeq ?? previous?.seq ?? seq) || 0, Number(atom.firstSeq ?? seq) || 0),
       lastSeq: Math.max(Number(previous?.lastSeq ?? previous?.seq ?? 0) || 0, Number(atom.lastSeq ?? seq) || 0),
       lastDirectSeq: Math.max(previousLastDirect, incomingDirect, Number(atom.lastDirectSeq) || 0),
+      ...(previous?.verified === true || atom.verified === true ? { verified: true } : {}),
     };
     // Reinsert so the newest occurrence is also the newest insertion.
     map.delete(key); map.set(key, next);
@@ -721,7 +749,26 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
   // decisions: even many recent "verified/passed" notes must not evict an
   // earlier release, fix or artifact-completion milestone.
   const completed = keepAtoms(base.completed, batch?.completed, LIMITS.completed, { recentShare: 0.55 });
-  const pendingLoops = keepAtoms(base.openLoops, batch?.openLoops, LIMITS.openLoops);
+  // A low-trust checkpoint that merely repeats an already closed task must not
+  // resurrect it. A direct open-loop occurrence (existing or in this batch)
+  // is stronger evidence that the task genuinely reopened and is preserved.
+  const closedTaskKeys = new Set([
+    ...(Array.isArray(base.closedLoops) ? base.closedLoops : []),
+    ...(Array.isArray(base.completed) ? base.completed : []),
+    ...(Array.isArray(batch?.completed) ? batch.completed : []),
+  ].filter(item => item && item.source !== 'checkpoint' && typeof item.text === 'string')
+    .map(item => taskKey(item.text)).filter(key => key.length >= 2));
+  const activeDirectKeys = new Set([
+    ...(Array.isArray(base.openLoops) ? base.openLoops : []),
+    ...(Array.isArray(batch?.openLoops) ? batch.openLoops : []),
+  ].filter(item => item && item.source !== 'checkpoint' && typeof item.text === 'string')
+    .map(item => taskKey(item.text)).filter(key => key.length >= 2));
+  const incomingLoops = (Array.isArray(batch?.openLoops) ? batch.openLoops : []).filter(item => {
+    if (!item || item.source !== 'checkpoint' || typeof item.text !== 'string') return true;
+    const key = taskKey(item.text);
+    return !(key.length >= 2 && closedTaskKeys.has(key) && !activeDirectKeys.has(key));
+  });
+  const pendingLoops = keepAtoms(base.openLoops, incomingLoops, LIMITS.openLoops);
   const loopResolution = resolveLoopsWithCompletions(pendingLoops, completed);
   const resolvedAt = Number.isFinite(meta.at) ? meta.at : Date.now();
   const newlyClosed = loopResolution.closed.map(item => ({ ...item, resolvedAt }));
@@ -757,7 +804,7 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
     if (Number.isFinite(count) && count > 0) next.toolCounts[name] = (Number(next.toolCounts[name]) || 0) + count;
   }
   if (batch?.todos && Array.isArray(batch.todos.todos) && Number(batch.todos.seq) >= (Number(base.todoSeq) || 0)) {
-    next.todos = { seq: batch.todos.seq, todos: batch.todos.todos.map(item => ({ content: clipStored(item.content, 260), status: item.status })) };
+    next.todos = { seq: batch.todos.seq, todos: batch.todos.todos.slice(0, LIMITS.todos).map(item => ({ content: clipStored(item.content, 260), status: item.status })) };
     next.todoSeq = batch.todos.seq;
   } else {
     next.todos = base.todos ?? null;
@@ -801,7 +848,7 @@ export function sanitizeMemoryLedger(ledger) {
     const keptDecisions = [];
     for (const item of decisionInput) {
       const score = item && typeof item === 'object' && typeof item.text === 'string' ? completionScore(item.text) : 0;
-      if (score > 0) completedInput.push({ ...item, weight: Math.max(Number(item.weight) || 0, score) });
+      if (score > 0) completedInput.push({ ...item, weight: Math.max(Number(item.weight) || 0, score), verified: true });
       else keptDecisions.push(item);
     }
     for (const item of Array.isArray(ledger.todos?.todos) ? ledger.todos.todos : []) {
@@ -810,19 +857,36 @@ export function sanitizeMemoryLedger(ledger) {
       // archived copy is recognised and not rendered twice.
       const content = clipText(item.content, 260);
       const detail = completionScore(content, { trustedStatus: true });
-      completedInput.push({ seq: Number(ledger.todos.seq) || 0, text: content, weight: Math.max(4, detail), source: 'todo' });
+      completedInput.push({ seq: Number(ledger.todos.seq) || 0, text: content, weight: Math.max(4, detail), source: 'todo', verified: true });
     }
     decisionInput = keptDecisions;
   }
-  let openLoops = atoms(ledger.openLoops, 520);
   // Revalidate on every load as well as on first migration. This drops false
   // positives written by an earlier build or a looser reader, and makes the
   // sanitizer's completed/loop invariants self-healing for derived caches.
-  const completed = atoms(completedInput, 520).filter(item => {
+  const completed = keepAtoms([], atoms(completedInput, 520).filter(item => {
     if (!item || typeof item !== 'object' || typeof item.text !== 'string') return false;
+    // New producers persist the classification decision. Clipping can remove
+    // the only word that evidence ("已完成/通过") and re-running the predicate
+    // after a reload would otherwise silently drop a valid, already-stored
+    // completion. Legacy items without the marker are still revalidated.
+    if (item.verified === true) return true;
     if (item.source === 'tool') return isToolVerificationLine(item.text);
     if (item.source === 'todo') return true;
     return completionScore(item.text) > 0;
+  }).map(item => ({ ...item, verified: true })), LIMITS.completed, { recentShare: 0.55 });
+  let openLoops = keepAtoms([], atoms(ledger.openLoops, 520), LIMITS.openLoops);
+  const closedTaskKeys = new Set([
+    ...(Array.isArray(ledger.closedLoops) ? ledger.closedLoops : []),
+    ...completed,
+  ].filter(item => item && item.source !== 'checkpoint' && typeof item.text === 'string')
+    .map(item => taskKey(item.text)).filter(key => key.length >= 2));
+  const activeDirectKeys = new Set(openLoops.filter(item => item.source !== 'checkpoint' && typeof item.text === 'string')
+    .map(item => taskKey(item.text)).filter(key => key.length >= 2));
+  openLoops = openLoops.filter(item => {
+    if (item.source !== 'checkpoint' || typeof item.text !== 'string') return true;
+    const key = taskKey(item.text);
+    return !(key.length >= 2 && closedTaskKeys.has(key) && !activeDirectKeys.has(key));
   });
   const resolution = resolveLoopsWithCompletions(openLoops, completed);
   openLoops = resolution.kept;
@@ -832,9 +896,9 @@ export function sanitizeMemoryLedger(ledger) {
     resolution.closed.map(item => ({ ...item, resolvedAt: Number(ledger.updatedAt) || 0 })),
     LIMITS.closedLoops,
   );
-  const errors = (Array.isArray(ledger.errors) ? ledger.errors : [])
+  const errors = keepErrors([], (Array.isArray(ledger.errors) ? ledger.errors : [])
     .map(item => item && typeof item === 'object' ? { ...item, text: clipText(item.text ?? '', 260) } : item)
-    .filter(item => !(item && typeof item.text === 'string' && isCodeLikeToolLine(item.text)));
+    .filter(item => item && typeof item.text === 'string' && !isCodeLikeToolLine(item.text)), LIMITS.errors);
   const toolCounts = {};
   if (ledger.toolCounts && typeof ledger.toolCounts === 'object') {
     for (const [name, count] of Object.entries(ledger.toolCounts)) {
@@ -852,16 +916,16 @@ export function sanitizeMemoryLedger(ledger) {
       handoffMarks[String(generation)] = {
         throughSeq: Math.max(0, Math.floor(Number(mark.throughSeq) || 0)),
         resolvedLoops: Math.max(0, Math.floor(Number(mark.resolvedLoops) || 0)),
-        shown: [...new Set((Array.isArray(mark.shown) ? mark.shown : []).filter(key => typeof key === 'string' && key).map(key => clipText(key, 300)))].slice(-500),
+        shown: [...new Set((Array.isArray(mark.shown) ? mark.shown : []).filter(key => typeof key === 'string' && key).map(key => clipText(key, 300)))].slice(-2000),
       };
     }
   }
-  const instructions = atoms(ledger.instructions, 1200);
-  const decisions = atoms(decisionInput, 520);
-  const artifacts = Array.isArray(ledger.artifacts) ? ledger.artifacts.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), path: clipText(item.path ?? '', 420), action: clipText(item.action ?? '', 24) } : item) : [];
-  const commands = Array.isArray(ledger.commands) ? ledger.commands.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), text: clipText(item.text ?? '', 260) } : item) : [];
+  const instructions = keepAtoms([], atoms(ledger.instructions, 1200), LIMITS.instructions);
+  const decisions = keepAtoms([], atoms(decisionInput, 520), LIMITS.decisions);
+  const artifacts = keepArtifacts([], Array.isArray(ledger.artifacts) ? ledger.artifacts.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), path: clipText(item.path ?? '', 420), action: clipText(item.action ?? '', 24) } : item).filter(Boolean) : [], LIMITS.artifacts);
+  const commands = keepCommands([], Array.isArray(ledger.commands) ? ledger.commands.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), text: clipText(item.text ?? '', 260) } : item).filter(Boolean) : [], LIMITS.commands);
   const todos = ledger.todos && typeof ledger.todos === 'object' && Array.isArray(ledger.todos.todos)
-    ? { ...ledger.todos, todos: ledger.todos.todos.filter(item => item && typeof item === 'object' && ['pending', 'in_progress', 'completed'].includes(item.status)).map(item => ({ ...item, content: clipText(item.content ?? '', 260) })) }
+    ? { ...ledger.todos, todos: ledger.todos.todos.filter(item => item && typeof item === 'object' && ['pending', 'in_progress', 'completed'].includes(item.status)).map(item => ({ ...item, content: clipText(item.content ?? '', 260) })).slice(-LIMITS.todos) }
     : null;
   const observedSeqs = [
     Number(ledger.maxSeq) || 0, Number(ledger.reconcileThroughSeq) || 0,
@@ -997,25 +1061,35 @@ export function renderMemoryAnchor(ledger, options = {}) {
       };
     }).filter(row => row.uncovered).sort((a, b) => a.rank - b.rank)
     .map(row => ({ key: row.key, text: row.text }));
-  const instructions = [...(ledger.instructions ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
+  const latestDirect = item => Math.max(Number(item?.lastDirectSeq) || 0, Number(item?.seq) || 0);
+  const directSeqNote = (item, direct) => direct !== Number(item.seq)
+    ? `再次直接确认（原 seq ${Number(item.seq) || 0}）${item.source === 'checkpoint' ? ' · 前序检查点转述' : ''}`
+    : '';
+  const instructions = [...(ledger.instructions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
       const key = `instruction:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
-      return { key, text: `[seq ${item.seq}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(item.text, 190)}` };
+      const direct = latestDirect(item);
+      const note = directSeqNote(item, direct);
+      return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(item.text, 190)}` };
     }).filter(item => uncovered(item.key));
   const provenance = item => item.source === 'checkpoint' ? ' · 前序检查点转述' : ' · 助手自述未独立验证';
-  const decisions = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
+  const decisions = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
       const key = `decision:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
-      return { key, text: `[seq ${item.seq}${provenance(item)}] ${clipText(item.text, 190)}` };
+      const direct = latestDirect(item);
+      const note = directSeqNote(item, direct);
+      return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 190)}` };
     }).filter(item => uncovered(item.key));
   const completedProvenance = item => item.source === 'tool' ? ' · 旧工具输出验证线索'
     : item.source === 'todo' ? ' · 待办工具自报已完成' : provenance(item);
-  const completed = [...(ledger.completed ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
+  const completed = [...(ledger.completed ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
       // Include the latest direct occurrence: closing a loop and later
       // re-completing the same wording is a new event, not a duplicate card.
       const key = `completed:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
-      return { key, text: `[seq ${item.seq}${completedProvenance(item)}] ${clipText(item.text, 190)}` };
+      const direct = latestDirect(item);
+      const old = direct !== Number(item.seq) ? ` · 再次直接确认（原 seq ${Number(item.seq) || 0}${completedProvenance(item)}）` : completedProvenance(item);
+      return { key, text: `[seq ${direct}${old}] ${clipText(item.text, 190)}` };
     }).filter(item => uncovered(item.key));
   const loops = [...(ledger.openLoops ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
     .map(item => {
@@ -1023,7 +1097,9 @@ export function renderMemoryAnchor(ledger, options = {}) {
       // reopened with identical wording, the new loop has a new firstSeq and
       // must be visible in a delta even though the text key was covered before.
       const key = `loop:${item.source || ''}:${Number(item.firstSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
-      return { key, text: `[seq ${item.seq}${provenance(item)}] ${clipText(item.text, 170)}` };
+      const direct = latestDirect(item);
+      const note = directSeqNote(item, direct);
+      return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 170)}` };
     }).filter(item => uncovered(item.key));
   const artifacts = [...(ledger.artifacts ?? [])].reverse().map(item => {
     const key = `artifact:${Number(item.seq) || 0}:${stableKeyHash(`${item.tool}\u0000${item.path}\u0000${item.action || ''}`)}`;
@@ -1185,6 +1261,9 @@ function searchableEventText(ev, excludedResultCallIds = null) {
     }
   }
   let text = chunks.join('\n');
+  // Redact before the event-size cap. Slicing raw text first can cut a
+  // credential in half and make its prefix/suffix invisible to every pattern.
+  text = redactMemorySecrets(text);
   if (text.length > MAX_RECALL_EVENT_CHARS) { text = text.slice(0, MAX_RECALL_EVENT_CHARS); more = true; }
   return { text, more };
 }

@@ -19,6 +19,7 @@
 - **工作记忆与原文召回**：成功压缩后会记录一份有界的工作记忆锚点，供后续步骤参考。只读工具 `tide_recall` 可按关键词、路径、标识符搜索原始追加日志，或按 `seq` 读取原始事件。
 - **完成后不丢账（v1.1）**：压缩后的锚点新增“已完成/已验证进展”独立栏，优先保留已发布、已修复、已验证、已写入等完成事实，不再让它们和普通旁白争抢决策栏。助手的完成陈述、待办工具里 `completed` 的任务、旧工具输出里明确的通过/发布线索会分开记录；后续完成证据会关闭同主题的旧“未完成”线索；升级后旧账本会自动迁移已有完成句和待办历史，不需要重建会话。
 - **旧卡可叠增量，但不重复灌账（v1.2）**：折叠进来的 Tide 检查点、完整记忆卡和增量卡不会再被自己当成新事实二次抽取。旧卡仍可见时只补“尚未完整显示或状态已更新”的条目；覆盖按实际渲染指纹累计，紧预算漏掉的条目、重开的同句待办、再次完成和具体关闭的旧待办都不会被水位永久压掉。`tide_recall` 支持 rc.5 的 `seq 0`，按实际容量如实显示命中数，并在截取片段前脱敏整段凭据形态。
+- **审计加固（v1.2.2）**：修复 URL 基本认证脱敏正则在超长无空格字符串上的二次回溯（pre-step / recall 可被卡住）；凭据先在完整文本脱敏再截断，补 Slack、Cookie 多值、含空格引号值、空用户名 URL 等形态。fork / side / rewind 子会话从完整继承前缀重建账本，不再只回填最近 8 次折叠；没有本会话 mark 的父卡会回退为一张全量基线而不是永久 defer。约束/决定/完成/loop 显示最新直接 `seq`，重申标明原 seq；缺首行的引用卡、旧 delta 尾句和 `tide_recall` 输出不再被二次抽取。sanitize 强制执行所有上限，已分类的完成线索不会因截断丢关键词而在重载时消失；已关闭 loop 不被低信任检查点复活。设置页补全模型切换/溢出恢复仍继承官方的披露与实例版本。
 
 ### 适合谁
 
@@ -100,15 +101,27 @@ original append-only session history.
   completions, reversed-then-restated decisions/constraints, specific loop
   closures and tight-budget omissions remain deliverable. `tide_recall` accepts `seq: 0`, reports an honest displayed-hit
   count, and redacts credential-shaped values before snippet extraction.
+- **Audit hardening (v1.2.2)** — linear credential redaction on very long
+  unbroken text; secrets redacted before any truncation; broader Slack, cookie,
+  quoted-value and URL userinfo coverage. Seeded fork/side/rewind children
+  rebuild from the full inherited compaction prefix, and unmarked inherited
+  cards fall back to one full baseline. Latest direct sequences are shown for
+  restated constraints/decisions/completions. Headerless card lines and
+  `tide_recall` outputs are never re-ingested; sanitize enforces all limits and
+  preserves classified completions across reload; closed loops stay closed
+  against low-trust checkpoint restatements.
 
-### UI wording note (v1.2.1)
+### UI wording note (v1.2.1 / v1.2.2)
 
 The Tide settings panel identifies its own phases as Tide model
 summarization/fallback and labels the transaction kernel as DSH's borrowed
-`compactRegion`. The chat card title `compact` and the `/compact` command are
-hard-coded by the DSH host UI/command plugin and are intentionally left
-untouched; `compact` is the transaction name, not the provider owner. Check
-`engineOwner`, `pressureOwner`, `pressureArmed` and the audit `origin` for
+`compactRegion`. The chat progress card title `compact` (`message.compaction.commandTitle`)
+and the `/compact` command are hard-coded by the DSH host UI/command plugin and
+are intentionally left untouched; `compact` is the host UI command/progress
+title, not a transaction name or the provider owner. The settings panel also
+shows that model-switch/overflow recovery remain inherited official Basic and
+which TideEngine instance version is visible. Check `engineOwner`,
+`pressureOwner`, `pressureArmed`, recovery fields and the audit `origin` for
 ownership.
 
 ## Requirements

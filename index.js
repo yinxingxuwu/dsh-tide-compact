@@ -1,4 +1,4 @@
-// dsh-tide-compact — host half (v1.2.1)
+// dsh-tide-compact — host half (v1.2.2)
 // A self-contained, window-aware context guard for DeepSeek Harness 0.3.0-rc.5.
 //
 // Contract:
@@ -800,7 +800,10 @@ export function apply(ctx, rawConfig = {}) {
         if (error) audit('memory-rewrite-error', { session: id.slice(0, 12), error }, 'warn');
       }
       return stored;
-    } catch { return null; }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') audit('memory-load-error', { session: String(id ?? '').slice(0, 12), error: errorLine(error) }, 'warn');
+      return null;
+    }
   }
 
   function recordCommittedMemory(st, session, seqs, meta = {}) {
@@ -823,12 +826,19 @@ export function apply(ctx, rawConfig = {}) {
         end: Number.isFinite(meta.end) ? meta.end : list[list.length - 1],
         compactionId, observed: true, compactionEndSeq: meta.compactionEndSeq, advanceReconcileWatermark: meta.advanceReconcileWatermark === true,
       });
+      const previousMemory = previous;
       st.memory = next;
       const error = writeAtomic(memoryFileFor(st.id), JSON.stringify(next), true);
       st.memoryPersistError = error || null;
       const summary = memorySummary(next);
-      if (error) audit('memory-write-error', { session: st.id.slice(0, 12), error, folds: next.folds }, 'warn');
-      else {
+      if (error) {
+        // Do not keep an unpersisted ID/watermark in memory as if it were
+        // durable. The native commit is already in the session log, so a
+        // later pre-step reconciliation will retry this exact fold.
+        st.memory = previousMemory;
+        audit('memory-write-error', { session: st.id.slice(0, 12), error, folds: next.folds }, 'warn');
+        return 'unpersisted';
+      } else {
         st.memoryHandoffPaused = false;
         audit('memory-updated', { session: st.id.slice(0, 12), mode: meta.mode || 'unknown', origin, foldedEvents: batch.events, ...summary });
       }
@@ -877,6 +887,12 @@ export function apply(ctx, rawConfig = {}) {
         else audit('memory-reconcile-migrated', { session: sid, legacyFolds: st.memory.folds, historicRecognized: historic.length });
       }
       const hadLedger = st.memory?.version === MEMORY_VERSION;
+      // A forked/side/rewind child inherits an event prefix but has its own
+      // session id and therefore no sidecar yet. The newest-eight backfill
+      // limit is for ordinary old sessions; applying it to an inherited prefix
+      // silently drops the parent's earlier facts. Rebuild the child ledger
+      // from the whole inherited prefix instead.
+      const seededSession = session?.header?.isSeeded === true || (Number(session?.inheritedEventCount) || 0) > 0;
       if (!hadLedger) {
         // Brand-new cache: allow bounded backfill from real completed native
         // commits already present in the log (e.g. sessions that only used
@@ -889,7 +905,7 @@ export function apply(ctx, rawConfig = {}) {
       let unseen = candidates.filter(c => !known.has(c.compactionId) && !(watermark > 0 && Number(c.endSeq) <= watermark));
       let pending = unseen;
       if (!migratedLegacy && ledger.backfillDone !== true) {
-        pending = unseen.slice(-NATIVE_BACKFILL_LIMIT);
+        pending = seededSession ? unseen : unseen.slice(-NATIVE_BACKFILL_LIMIT);
         const selected = new Set(pending.map(c => c.compactionId));
         const skipped = unseen.filter(c => !selected.has(c.compactionId));
         ledger = {
@@ -928,17 +944,20 @@ export function apply(ctx, rawConfig = {}) {
         if (error) { st.memoryPersistError = error; audit('memory-write-error', { session: sid, error, folds: st.memory.folds, stage: 'reconcile-watermark' }, 'warn'); }
         else st.memoryPersistError = null;
       };
-      advanceKnown();
-      if (pending.length === 0) return;
+      if (pending.length === 0) { advanceKnown(); return; }
       try { await flush(adapters(agent), session); }
       catch (error) {
         st.memoryHandoffPaused = true;
         audit('memory-reconcile-deferred', { session: sid, pending: pending.length, error: errorLine(error) }, 'warn');
         return;
       }
+      // Only advance a durable watermark after the session log has flushed.
+      // A crash between the sidecar write and session flush must not make the
+      // watermark skip positions that were never durable.
+      advanceKnown();
       for (const c of pending) {
         const ok = recordCommittedMemory(st, session, c.seqs, { mode: c.mode, start: c.start, end: c.end, compactionId: c.compactionId, compactionEndSeq: c.endSeq, advanceReconcileWatermark: true, origin: 'native-observer' });
-        if (!ok) break;
+        if (ok !== 'recorded' && ok !== 'duplicate') break;
       }
       advanceKnown();
     } catch (error) {
@@ -1007,20 +1026,24 @@ export function apply(ctx, rawConfig = {}) {
     if (active > 0) {
       const visibleGenerations = visibleState.generations.length ? visibleState.generations : [active];
       const marks = ledger.handoffMarks && typeof ledger.handoffMarks === 'object' ? ledger.handoffMarks : {};
-      const missing = visibleGenerations.filter(g => !marks[String(g)]);
-      if (missing.length) return defer('older-anchor-still-visible', { activeGeneration: active, visibleGenerations, missing });
-      const coveredKeys = new Set();
-      let baselineResolved = 0;
-      for (const g of visibleGenerations) {
-        const mark = marks[String(g)];
-        if (Array.isArray(mark.shown)) for (const key of mark.shown) if (typeof key === 'string' && key) coveredKeys.add(key);
-        baselineResolved = Math.max(baselineResolved, Math.max(0, Number(mark.resolvedLoops) || 0));
+      // Coverage marks are cumulative. The newest visible card that has a mark
+      // is therefore a complete baseline; older unmarked cards (e.g. a card
+      // inherited from a fork parent, or an old v1.1 card) must not block a
+      // delta forever. If no visible card has a mark, send a fresh full card;
+      // duplication is preferable to suppressing new facts until it folds.
+      const markedGenerations = visibleGenerations.filter(g => marks[String(g)] && Array.isArray(marks[String(g)].shown));
+      if (markedGenerations.length > 0) {
+        const baselineGeneration = markedGenerations[markedGenerations.length - 1];
+        const mark = marks[String(baselineGeneration)];
+        const coveredKeys = new Set();
+        for (const key of mark.shown) if (typeof key === 'string' && key) coveredKeys.add(key);
+        const baselineResolved = Math.max(0, Number(mark.resolvedLoops) || 0);
+        delta = {
+          coveredKeys,
+          visibleGenerations: markedGenerations,
+          baselineResolved,
+        };
       }
-      delta = {
-        coveredKeys,
-        visibleGenerations,
-        baselineResolved,
-      };
     }
     if (!Number.isFinite(hard) || !Number.isFinite(total) || total >= hard) return defer('no-safe-hard-margin');
     // rc.5 claims this step's new inbox messages BEFORE pre-step, but admits
@@ -1086,16 +1109,21 @@ export function apply(ctx, rawConfig = {}) {
     });
   }
 
-  function rememberHandoffMark(st, generation, shown = []) {
+  function rememberHandoffMark(st, generation, shown = [], keepGenerations = []) {
     const ledger = st.memory;
     if (!ledger || !(Number(generation) > 0)) return;
     const marks = { ...(ledger.handoffMarks && typeof ledger.handoffMarks === 'object' ? ledger.handoffMarks : {}) };
     marks[String(generation)] = {
       throughSeq: Math.max(0, Number(ledger.maxSeq) || 0),
       resolvedLoops: Math.max(0, Number(ledger.resolvedLoops) || 0),
-      shown: [...new Set((Array.isArray(shown) ? shown : []).filter(key => typeof key === 'string' && key).map(key => key.slice(0, 300)))].slice(-500),
+      shown: [...new Set((Array.isArray(shown) ? shown : []).filter(key => typeof key === 'string' && key).map(key => key.slice(0, 300)))].slice(-2000),
     };
-    const generations = Object.keys(marks).map(Number).filter(n => Number.isInteger(n) && n > 0).sort((a, b) => a - b).slice(-32);
+    // Keep only the cumulative baseline(s) this new card was derived from
+    // plus the new card itself. Retaining 32 copies of a growing cumulative
+    // set made the sidecar large without adding any coverage information.
+    const keep = new Set([...(Array.isArray(keepGenerations) ? keepGenerations : []), generation]
+      .map(Number).filter(n => Number.isInteger(n) && n > 0));
+    const generations = Object.keys(marks).map(Number).filter(n => keep.has(n)).sort((a, b) => a - b);
     const trimmed = {};
     for (const g of generations) trimmed[String(g)] = marks[String(g)];
     const next = { ...ledger, handoffMarks: trimmed };
@@ -1121,7 +1149,7 @@ export function apply(ctx, rawConfig = {}) {
     const handoff = pendingMemoryHandoff(st, session, pendingTokens);
     if (!handoff) return decision;
     const message = makeMemoryMessage(handoff);
-    rememberHandoffMark(st, handoff.generation, handoff.coverageKeys);
+    rememberHandoffMark(st, handoff.generation, handoff.coverageKeys, handoff.baselineGenerations ?? []);
     const baselineGenerations = Array.isArray(handoff.baselineGenerations) ? handoff.baselineGenerations : [];
     audit('memory-handoff-attached', { session: st.id.slice(0, 12), generation: handoff.generation, delta: handoff.delta === true, baselineGeneration: handoff.baselineGeneration ?? null, baselineGenerations, manifestKeys: Array.isArray(handoff.manifest) ? handoff.manifest.length : 0, chars: handoff.chars, estimatedTokens: handoff.tokens, total: st.last?.total, pendingTokens: handoff.pendingTokens, hard: st.last?.hard, phase: st.last?.phase });
     st.memoryNotice = null;
