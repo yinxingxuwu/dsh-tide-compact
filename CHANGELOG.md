@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1 - 2026-12-27
+
+Documentation release. No runtime behavior change.
+
+- Add a Chinese-first introduction, usage guide, compatibility boundaries and
+  data notes to README.md ahead of the English documentation.
+- Use a Chinese plugin description and extra Chinese discovery keywords for the
+  npm package card.
+- Refresh runtime version labels to match the package version.
+
 ## 1.0.0 - 2026-12-27
 
 First public release.

@@ -1,5 +1,56 @@
 # Tide Compact · `dsh-tide-compact`
 
+## 中文介绍
+
+**Tide Compact（潮汐压缩）** 是面向 **DeepSeek Harness 0.4.0-rc.1** 的开源上下文压缩守卫。它面向长对话和长任务：在每次模型步骤前保守估算上下文压力，需要时通过 DSH 原生事务压缩旧历史，并尽量保住后续仍然有效的约束、决策和未结事项。
+
+### 为什么用它
+
+- **三层护栏，自动兜底**
+  1. 先用 DSH 原生 `tool-result-pruner` 剪掉过大的工具结果；
+  2. 再对有限的旧区间执行有界模型摘要，结果写入 DSH 原生压缩事务；
+  3. 模型摘要不可用、超时或失败时，通过同一个原生事务门面写入结构化确定性摘录，避免自动压缩直接断档。
+- **到硬线就停，不偷偷硬闯**：上下文超过硬性预算时，Tide 宁可阻止这一次请求，也不把超预算内容原样放大给上游。锁、检查点框架、`surfaceOp: replace` 替换事件和缩减证明仍由已安装的 DSH 引擎负责，Tide 不直接改会话存储。
+- **可观察、有边界**：每个会话串行执行，有明确的软/硬阈值、超时与取消围栏、重试上限、熔断器和每步工作量上限。
+- **默认安全试运行**：安装后 `dryRun: true`，先观察状态页和预算读数，不自动接管；确认合适后，在 **设置 → Tide Compact** 关闭 dry-run 即可启用。界面还提供三档强度（轻量、标准、深度）、实时状态和每会话一次的手动队列。
+- **`/tide` 手动触发**：`/tide`、`/tide light`、`/tide standard`、`/tide deep` 会排队一次压缩尝试，在会话下一次可执行的模型步骤前运行，不会额外唤醒空闲会话。
+- **工作记忆与原文召回**：成功压缩后会记录一份有界的工作记忆锚点，供后续步骤参考。只读工具 `tide_recall` 可按关键词、路径、标识符搜索原始追加日志，或按 `seq` 读取原始事件。
+
+### 适合谁
+
+- 长任务里怕摘要模型漏掉硬约束、重要决策或未完成事项的人；
+- 想保留 DSH 原生事务和会话格式，同时又需要自动压缩、失败兜底和可观测控制的人；
+- 希望先观察再启用、需要 `/tide` 手动干预和审计记录的人。
+
+Tide 做的是**同一会话内的压缩连续性**，不是跨会话长期记忆库；它也不追求成为“最省 token”的压缩器。省 token 是附带收益，首要目标是压缩过程可靠、可审计、失败有退路。
+
+### 安装与启用
+
+已发布到 npm，可直接安装：
+
+```sh
+dsh plugin add dsh-tide-compact
+```
+
+也可以从 GitHub 安装：
+
+```sh
+dsh plugin add github:yinxingxuwu/dsh-tide-compact
+```
+
+安装或升级后如果没有热载，重启 DSH。打开 **设置 → Tide Compact** 查看状态；默认是 dry-run。确认无冲突后关闭 dry-run，并建议在新会话中验证 provider 已切换到 `dsh-tide-compact/compaction`。Tide 只覆盖随宿主提供的 `standard` preset，不改其它自定义 preset。
+
+### 数据与边界
+
+- 运行数据默认在 `~/.dsh/tide-compact/`（可用 `dataDir` 覆盖），包含状态、审计日志和由压缩历史派生的记忆；Tide 自己不发起额外网络请求，模型摘要走宿主配置的模型路由。
+- 确定性摘录是基于结构和模式的兜底，不等同于语义理解，也不是无损摘要；原始追加日志仍是最终底账。
+- Tide 依赖 DSH 的压缩接口，当前公开发布只声明并验证了 `0.4.0-rc.1`；升级宿主后需要同步更新插件。
+- 记忆中的常见凭据形态会脱敏，但不能保证识别所有秘密，请把数据目录视为敏感数据。
+
+---
+
+## English
+
 Window-aware, fail-closed context compaction for **DeepSeek Harness 0.4.0-rc.1**.
 
 Tide Compact adds a guarded pre-step pipeline, a settings page, a one-shot
@@ -53,7 +104,7 @@ repository:
 dsh plugin add github:yinxingxuwu/dsh-tide-compact
 ```
 
-When the npm package is published, the shorter npm spec is also available:
+From the npm registry:
 
 ```sh
 dsh plugin add dsh-tide-compact

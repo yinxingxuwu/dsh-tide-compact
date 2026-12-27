@@ -1,4 +1,4 @@
-// dsh-tide-compact — memory half (v0.9.0)
+// dsh-tide-compact — memory half (v1.0.1)
 //
 // Two deliberately separate ideas:
 //   1. A bounded, derived memory anchor distilled from committed compactions.

@@ -1,4 +1,4 @@
-// dsh-tide-compact — host half (v0.9.0)
+// dsh-tide-compact — host half (v1.0.1)
 // A self-contained, window-aware context guard for DeepSeek Harness 0.3.0-rc.5.
 //
 // Contract:
