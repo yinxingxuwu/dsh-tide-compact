@@ -1,4 +1,4 @@
-// dsh-tide-compact — memory half (v1.6.0)
+// dsh-tide-compact — memory half (v1.7.0)
 //
 // Two deliberately separate ideas:
 //   1. A bounded, derived memory anchor distilled from committed compactions.
@@ -358,6 +358,28 @@ function checkpointDecisionLike(text) {
     || /^(?:must\b|must not\b|never\b|do not\b|don't\b|always\b|retain\b|decided\b|conclusion\s*[:：])/i.test(part));
 }
 
+/** Explicit absolute expiry only. Relative words ("today", "明天") are
+ * deliberately ignored rather than guessed. The valid day is inclusive in UTC
+ * (23:59:59.999Z); invalid calendar dates fail open and add no expiry. */
+function explicitExpiry(text) {
+  const s = finiteText(text);
+  if (!s) return null;
+  const cue = /(?:有效期|有效到|有效至|有效(?:日期)?|截止|截至|到期|过期|前有效|之前有效|只(?:在|到|限).{0,12}(?:有效|为止)|expires?|expiration|valid until|use by|only valid)/i;
+  const dateRe = /(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?/g;
+  let match;
+  while ((match = dateRe.exec(s))) {
+    const around = s.slice(Math.max(0, match.index - 28), match.index + match[0].length + 28);
+    if (!cue.test(around)) continue;
+    const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+    if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) continue;
+    if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) continue;
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) continue;
+    return Date.UTC(year, month - 1, day, 23, 59, 59, 999);
+  }
+  return null;
+}
+
 /** Score explicit completed/verified work. Returns 0 for plans, questions,
  * unmet conditions and failures so a stale "must still do X" sentence cannot
  * be mislabeled as done. */
@@ -480,7 +502,7 @@ function checkpointBody(text) {
   return stripTideDerivedBlocks(raw.trim());
 }
 
-const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|助手过程笔记|已过时\/已取代线索|旧线索|本次增量(?:更新\/关闭|关闭)的旧线索)（/;
+const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|助手过程笔记|已过时\/已取代线索|旧线索|已到期线索|本次增量(?:更新\/关闭|关闭)的旧线索)（/;
 
 /** Remove Tide's own generated digest/card blocks before a checkpoint is
  * folded again. Without this round-trip guard, titles, provenance prefixes
@@ -520,6 +542,7 @@ function isDerivedMemoryLine(statement) {
   if (!s) return false;
   if (/^\[seq\s+\d+(?:\s*·[^\]]*)?\]/.test(s)) return true;
   if (/^\[旧线索\]/.test(s)) return true;
+  if (/^\[已到期\]/.test(s)) return true;
   if (/^\[(?:已关闭\s*·|已取代\s*·|已撤回\s*·|已重跑更新\s*·|相对此前已显示状态\])/.test(s)) return true;
   if (/^\[(?:(?:待办|进行中|已完成)\s*·\s*seq\s+\d+|待核对[^\]]*)\]/.test(s)) return true;
   if (/^(?:此前可见锚点（|若那些旧卡已被折叠，|可能已被后续操作更新或推翻，冲突时以较新消息|需要旧原文、准确细节或遗漏内容时，|需要完整背景、旧原文或准确细节时，|见完成进展与原始日志。?)/.test(s)) return true;
@@ -604,6 +627,7 @@ export function extractMemoryAnchors(session, seqs) {
       } else if (kind === undefined || kind === 'user') {
         batch.counts.users += 1;
         if (text) {
+          const expiresAt = explicitExpiry(text);
           let weight = 1;
           if (USER_CONSTRAINT_RE.test(text)) weight += 2;
           // Long briefs may hide the one hard constraint in the middle, which
@@ -614,12 +638,12 @@ export function extractMemoryAnchors(session, seqs) {
             for (const statement of statements(text)) {
               if (promoted.length >= 8) break;
               if (!USER_CONSTRAINT_RE.test(statement)) continue;
-              promoted.push({ seq, text: clipStored(statement, 800), weight: 4, source: 'user-constraint', at: ev.time ?? null });
+              promoted.push({ seq, text: clipStored(statement, 800), weight: 4, source: 'user-constraint', at: ev.time ?? null, ...(expiresAt ? { expiresAt } : {}) });
             }
           }
           const brief = promoted.length > 0;
           if (brief) weight = 1;
-          batch.instructions.push({ seq, text: clipStored(text, 1200), weight, source: 'user', ...(brief ? { brief: true } : {}), at: ev.time ?? null });
+          batch.instructions.push({ seq, text: clipStored(text, 1200), weight, source: 'user', ...(brief ? { brief: true } : {}), at: ev.time ?? null, ...(expiresAt ? { expiresAt } : {}) });
           for (const item of promoted) {
               batch.instructions.push(item);
           }
@@ -1269,6 +1293,9 @@ function keepAtoms(existing, incoming, limit, { chronological = true, recentShar
       lastDirectSeq: Math.max(previousLastDirect, incomingDirect, Number(atom.lastDirectSeq) || 0),
       ...(previous?.verified === true || atom.verified === true ? { verified: true } : {}),
       ...(previous?.brief === true || atom.brief === true ? { brief: true } : {}),
+      ...((Number.isFinite(Number(atom.expiresAt)) && Number(atom.expiresAt) > 0) || (Number.isFinite(Number(previous?.expiresAt)) && Number(previous?.expiresAt) > 0)
+        ? { expiresAt: Number(atom.expiresAt) > 0 ? Number(atom.expiresAt) : Number(previous.expiresAt) }
+        : {}),
     };
     // Reinsert so the newest occurrence is also the newest insertion.
     map.delete(key); map.set(key, next);
@@ -1715,7 +1742,10 @@ export function renderMemoryAnchor(ledger, options = {}) {
   const latestDirect = item => Math.max(Number(item?.lastDirectSeq) || 0, Number(item?.seq) || 0);
   const staleAgeEvents = Math.max(1000, Number(options?.staleClueAgeEvents) || 6000);
   const maxLedgerSeq = Number(ledger.maxSeq) || 0;
-  const aged = item => maxLedgerSeq > 0 && maxLedgerSeq - latestDirect(item) > staleAgeEvents;
+  const ageThreshold = kind => Math.max(1000, Math.floor(staleAgeEvents * ({ user: 1, decision: 2, loop: 3 }[kind] || 2) / 2));
+  const aged = (item, kind = 'decision') => maxLedgerSeq > 0 && maxLedgerSeq - latestDirect(item) > ageThreshold(kind);
+  const nowMs = Number.isFinite(Number(options?.now)) ? Number(options.now) : Date.now();
+  const expired = item => Number.isFinite(Number(item?.expiresAt)) && Number(item.expiresAt) > 0 && Number(item.expiresAt) < nowMs;
   const directSeqNote = (item, direct) => direct !== Number(item.seq)
     ? `再次直接确认（原 seq ${Number(item.seq) || 0}）${item.source === 'checkpoint' ? ' · 前序检查点转述' : ''}`
     : '';
@@ -1741,22 +1771,23 @@ export function renderMemoryAnchor(ledger, options = {}) {
       }
       return {
         key,
-        old: item.source !== 'user-constraint' && Number(item.weight) < 3 && aged(item),
+        old: item.source !== 'user-constraint' && Number(item.weight) < 3 && aged(item, 'user'),
+        expired: expired(item),
         weight: Number(item.weight) || 0,
         direct,
         text: `[seq ${direct}${note ? ` · ${note}` : ''}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(shownText, exact ? 800 : 190)}`,
       };
     });
-  const instructions = instructionRows.filter(item => !item.old && uncovered(item.key));
+  const instructions = instructionRows.filter(item => !item.old && !item.expired && uncovered(item.key));
   const provenance = item => item.source === 'checkpoint' ? ' · 前序检查点转述' : ' · 助手自述未独立验证';
   const decisionRows = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
       const key = decisionRenderKey(item);
       const direct = latestDirect(item);
       const note = directSeqNote(item, direct);
-      return { key, old: aged(item), weight: Number(item.weight) || 0, direct, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 190)}` };
+      return { key, old: aged(item, 'decision'), expired: expired(item), weight: Number(item.weight) || 0, direct, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 190)}` };
     });
-  const decisions = decisionRows.filter(item => !item.old && uncovered(item.key));
+  const decisions = decisionRows.filter(item => !item.old && !item.expired && uncovered(item.key));
   const completedProvenance = item => item.source === 'tool' ? ' · 旧工具输出验证线索'
     : item.source === 'todo' ? ' · 待办工具自报已完成' : provenance(item);
   const completedActive = applyVersionSupersession(ledger.completed ?? [], ledger.supersededClaims, { existingWinners: ledger.versionWinners }).active;
@@ -1777,13 +1808,17 @@ export function renderMemoryAnchor(ledger, options = {}) {
       const key = `loop:${item.source || ''}:${Number(item.firstSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
       const direct = latestDirect(item);
       const note = directSeqNote(item, direct);
-      return { key, old: aged(item), weight: Number(item.weight) || 0, direct, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 170)}` };
+      return { key, old: aged(item, 'loop'), expired: expired(item), weight: Number(item.weight) || 0, direct, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 170)}` };
     });
-  const loops = loopRows.filter(item => !item.old && uncovered(item.key));
+  const loops = loopRows.filter(item => !item.old && !item.expired && uncovered(item.key));
   const oldClues = [...instructionRows, ...loopRows, ...decisionRows]
-    .filter(item => item.old && uncovered(`aged:${item.key}`))
+    .filter(item => item.old && !item.expired && uncovered(`aged:${item.key}`))
     .sort((a, b) => (b.weight - a.weight) || (b.direct - a.direct))
     .map(item => ({ key: `aged:${item.key}`, text: `[旧线索] ${item.text}` }));
+  const expiredClues = [...instructionRows, ...loopRows, ...decisionRows]
+    .filter(item => item.expired && uncovered(`expired:${item.key}`))
+    .sort((a, b) => (b.weight - a.weight) || (b.direct - a.direct))
+    .map(item => ({ key: `expired:${item.key}`, text: `[已到期] ${item.text}` }));
   const assistantNotes = [...(ledger.assistantNotes ?? [])].sort((a, b) => latestDirect(b) - latestDirect(a))
     .map(item => {
       const key = `note:${item.source || ''}:${Number(item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
@@ -1852,6 +1887,7 @@ export function renderMemoryAnchor(ledger, options = {}) {
   const notesTitle = '助手过程笔记（复盘、候选修法与状态快照；非事实、非当前任务；可能已过时）';
   const obsoleteTitle = '已过时/已取代线索（仅历史，不代表当前；原文仍可查）';
   const oldCluesTitle = '旧线索（较久未直接确认，仅降低展示优先级；可能已过时，原文仍可查）';
+  const expiredTitle = '已到期线索（显式到期，仅历史，不代表当前；原文仍可查）';
   const deltaTitle = '本次增量更新/关闭的旧线索（相对此前可见锚点；完整记录仍在原文）';
   const sections = [
     { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', entries: todos, weight: 0.08, max: 10, cap: 3200, priority: 1 },
@@ -1861,11 +1897,12 @@ export function renderMemoryAnchor(ledger, options = {}) {
     { title: decisionsTitle, entries: decisions, weight: 0.16, max: 12, cap: 6000, priority: 5 },
     { title: completedTitle, entries: completed, weight: 0.20, max: 16, cap: 6500, priority: 6 },
     { title: oldCluesTitle, entries: oldClues, weight: 0.06, max: 8, cap: 3000, priority: 7 },
-    { title: obsoleteTitle, entries: obsoleteNotes, weight: 0.04, max: 4, cap: 1500, priority: 8 },
-    { title: notesTitle, entries: assistantNotes, weight: 0.03, max: 4, cap: 1800, priority: 9 },
-    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.06, max: 12, cap: 5000, priority: 10 },
-    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.03, max: 5, cap: 2500, priority: 11 },
-    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.03, max: 5, cap: 2500, priority: 12 },
+    { title: expiredTitle, entries: expiredClues, weight: 0.05, max: 6, cap: 1800, priority: 8 },
+    { title: obsoleteTitle, entries: obsoleteNotes, weight: 0.04, max: 4, cap: 1500, priority: 9 },
+    { title: notesTitle, entries: assistantNotes, weight: 0.03, max: 4, cap: 1800, priority: 10 },
+    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.06, max: 12, cap: 5000, priority: 11 },
+    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.03, max: 5, cap: 2500, priority: 12 },
+    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.03, max: 5, cap: 2500, priority: 13 },
   ].filter(section => section.entries.length > 0);
   if (isDelta && sections.length === 0) return '';
 

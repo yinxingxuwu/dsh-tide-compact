@@ -321,7 +321,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.6.0');
+  assert.equal(VERSION, '1.7.0');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -2399,7 +2399,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.6.0');
+    assert.equal(status.version, '1.7.0');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);
@@ -2892,6 +2892,58 @@ await test('v1.6 checkpoint narrative is not promoted to decisions; old clues re
   assert.deepEqual(cleaned.decisions.map(item => item.text), ['结论：保留旧版本只读。']);
   assert.ok(cleaned.assistantNotes.some(item => item.text.includes('被折叠内容统计')));
   assert.ok(cleaned.assistantNotes.some(item => item.text.includes('Check files')));
+});
+
+await test('v1.7 explicit expiry hides only after the inclusive UTC day and aged thresholds vary by clue kind', async () => {
+  const expiryText = '临时要求：必须提交月度报表，有效到 2026-12-31。';
+  const message = {
+    seq: 100, type: 'user/message', time: Date.UTC(2026, 11, 20),
+    data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: expiryText }] } },
+  };
+  const session = { seq: 101, eventAt(seq) { return seq === 100 ? message : undefined; } };
+  const batch = __test.extractMemoryAnchors(session, [100]);
+  const stored = batch.instructions.find(item => item.text.includes('提交月度报表'));
+  assert.equal(stored.expiresAt, Date.UTC(2026, 11, 31, 23, 59, 59, 999));
+  let ledger = __test.mergeMemoryLedger(__test.emptyMemoryLedger('expiry'), batch, { at: 1, start: 100, end: 100 });
+  ledger = __test.mergeMemoryLedger(ledger, batch, { at: 2, start: 100, end: 100 });
+  assert.equal(ledger.instructions.find(item => item.text.includes('提交月度报表')).expiresAt, Date.UTC(2026, 11, 31, 23, 59, 59, 999), 'restatement keeps the explicit expiry');
+  const before = __test.renderMemoryAnchor(ledger, { maxChars: 5200, recallAvailable: true, now: Date.UTC(2026, 11, 31, 23, 59, 59, 998) });
+  assert.ok(before.includes('临时要求：必须提交月度报表'));
+  const after = __test.renderMemoryAnchor(ledger, { maxChars: 5200, recallAvailable: true, now: Date.UTC(2027, 0, 1, 0, 0, 0, 0) });
+  assert.ok(!after.includes('用户曾明确提出的要求/约束（原话节选，旧要求可能已变更）\n- [seq 100'));
+  assert.ok(after.includes('已到期线索（显式到期，仅历史，不代表当前；原文仍可查）'));
+  assert.ok(after.includes('[已到期]') && after.includes('提交月度报表'));
+  const raw = await __test.recallSessionHistory(session, { query: '提交月度报表', max_chars: 1200 });
+  assert.ok(raw.matchCount >= 1 && raw.text.includes('2026-12-31'), 'expired clue remains reachable from raw history');
+
+  const badDate = { ...message, seq: 101, data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '截止 2026-02-30 前有效：必须提交测试报告。' }] } } };
+  const badBatch = __test.extractMemoryAnchors({ seq: 102, eventAt(seq) { return seq === 101 ? badDate : undefined; } }, [101]);
+  assert.equal(badBatch.instructions.some(item => item.expiresAt !== undefined), false, 'invalid calendar dates fail open and add no expiry');
+
+  const aged = __test.emptyMemoryLedger('thresholds');
+  aged.folds = 4;
+  aged.maxSeq = 20000;
+  aged.instructions = [
+    { seq: 17001, text: 'USER_FRESH_3000', weight: 1, source: 'user' },
+    { seq: 16999, text: 'USER_OLD_3001', weight: 1, source: 'user' },
+    { seq: 1000, text: '必须永远保留的约束', weight: 4, source: 'user-constraint' },
+  ];
+  aged.decisions = [
+    { seq: 14001, text: 'DECISION_FRESH_5999', weight: 4, source: 'assistant' },
+    { seq: 13999, text: 'DECISION_OLD_6001', weight: 4, source: 'assistant' },
+  ];
+  aged.openLoops = [
+    { seq: 11001, text: 'LOOP_FRESH_8999', weight: 4, source: 'assistant', firstSeq: 11001 },
+    { seq: 10999, text: 'LOOP_OLD_9001', weight: 4, source: 'assistant', firstSeq: 10999 },
+  ];
+  const card = __test.renderMemoryAnchor(aged, { maxChars: 8000, recallAvailable: true, staleClueAgeEvents: 6000, now: Date.UTC(2026, 11, 20) });
+  const oldAt = card.indexOf('旧线索（较久未直接确认');
+  assert.ok(oldAt > 0, card);
+  const activePart = card.slice(0, oldAt);
+  const oldPart = card.slice(oldAt);
+  assert.ok(activePart.includes('USER_FRESH_3000') && activePart.includes('DECISION_FRESH_5999') && activePart.includes('LOOP_FRESH_8999') && activePart.includes('必须永远保留的约束'));
+  assert.ok(!activePart.includes('USER_OLD_3001') && !activePart.includes('DECISION_OLD_6001') && !activePart.includes('LOOP_OLD_9001'));
+  assert.ok(oldPart.includes('USER_OLD_3001') && oldPart.includes('DECISION_OLD_6001') && oldPart.includes('LOOP_OLD_9001'));
 });
 
 await test('v1.2 a visible G card receives compact deltas for later folds, chains after admission, and falls back to a full card once folded', async () => {

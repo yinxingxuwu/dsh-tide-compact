@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.7.0 - 2026-12-28
+
+- **Explicit expiry.** User instructions containing an explicit absolute date
+  and an expiry cue (e.g. 有效到 2026-12-31 / 截止 2026-12-31 / valid until)
+  persist `expiresAt` as the inclusive UTC end of that day. After it passes,
+  the item moves to a history-only "expired clues" section with an `expired:`
+  coverage key; it stays in the ledger and raw history, and `tide_recall`
+  remains unchanged. Relative words (today/tomorrow) and invalid calendar
+  dates add no expiry (fail open). Restatement keeps an existing expiry; a new
+  explicit expiry wins. Promoted constraints inherit the message expiry.
+- **Kind-tiered aged demotion.** With `staleClueAgeEvents` as the base (6000),
+  low-weight user requests age after 0.5× (3000), decisions after 1× (6000),
+  open loops after 1.5× (9000); explicit `user-constraint` rows and weight >= 3
+  constraints still never age out. Integer factors and `>` boundaries.
+- New regression covers inclusive-day expiry, raw recall after expiry,
+  invalid-date fail-open, restatement expiry persistence and all three tier
+  boundaries. Backend suite passes 102 checks; live/release clients and real
+  rc.1 compatibility are rerun before release. Threshold stays 0.62.
+
 ## 1.6.0 - 2026-12-28
 
 - **Aged retrieval demotion (display only).** `staleClueAgeEvents` (default

@@ -25,6 +25,7 @@
 - **原文召回补齐（v1.4.0）**：`tide_recall` 的 `seq` 模式在缺少 `eventAt` 时从 `snapshotEvents` / `readEvents` / `events` Map 回退读取；`query` 模式可搜独立 `tool/call` 事件的工具名和参数，继续排除 `tide_recall` 自身请求与回显。命中扫描只保留排序元数据，仅对最终显示的 top hits 重新生成清洗正文，降低大量命中时的常驻内存。完整正文仍先脱敏再截断；阈值、压缩策略和账本不变。
 - **历史回填可续跑 + 本地化诊断（v1.5.0）**：旧会话/新装 Tide 不再只回填最近 8 笔 native compaction，改为按时间从最旧开始、每步最多 `nativeBackfillBatchSize`（默认 8）笔，未完成的下次继续，直到全部导入；不跳过、不伪造水位、不一次载入全部历史。英文面板为 degraded/native-pending/fallback/blocked 生成英文摘要并翻译停止原因，不再漏后端中文；中文面板保持原文。阈值仍 0.62，账本结构不变。
 - **旧线索分层 + checkpoint 提纯（v1.6.0）**：`staleClueAgeEvents`（默认6000）后，未直接重申的普通决定/未完成/低权重用户请求从活跃区移到“旧线索”末尾，只降展示优先级，不删、不判失效；明确用户约束永不年龄降级，直接重申会回到活跃。checkpoint 只回收显式决定/规则/根因，结果叙述、进度统计、系统提醒不再进 decisions，旧账本幂等迁入 notes。修复“结论：保留…”误判。依据 Bjork 双强度/Tulving 可得性、Zep 双时间“有效性不由新近决定”、Generative Agents 的 recency-only 排序与 MemoryBank 的重申增强，不引入概率遗忘/LLM/embedding。
+- **显式到期 + 类型分档降展示（v1.7.0）**：用户原文明确写绝对日期到期时保存 `expiresAt`，UTC 当日结束后隐藏到“已到期线索”历史区，不删除，原文仍可 `tide_recall`；相对说法/非法日期 fail-open。旧线索阈值按类型整数分档：用户低权重请求默认3000、普通decisions默认6000、openLoops默认9000，明确约束永不年龄降级；到期/降展示分别用 `expired:`/`aged:` 覆盖键。阈值仍0.62。
 - **阈值对齐官方计量（v1.3.1，已撤回）**：曾把 Tide 默认阈值改为 0.90 并调整硬线；用户要求插件阈值不要改，v1.3.2 已撤回阈值改动，只保留上述官方计量修复。
 
 ### 适合谁
@@ -169,6 +170,17 @@ original append-only session history.
   temporal validity that does not expire merely because it is old, recency as
   one ranking signal, and restatement-based reinforcement; no probabilistic
   forgetting, LLM or embeddings. Threshold stays 0.62.
+- **Explicit expiry + kind-tiered demotion (v1.7.0)** — an explicit absolute
+  date with an expiry cue in a user message stores `expiresAt`. Once the
+  inclusive UTC day ends (23:59:59.999Z), the item leaves active/old sections
+  for a history-only "expired clues" section; it is not deleted and
+  `tide_recall` still returns the original text. Relative words and invalid
+  dates fail open with no expiry. Restating the same text keeps an existing
+  expiry; a new explicit expiry replaces it. Aged thresholds are integer-tiered:
+  low-weight user requests use 0.5× `staleClueAgeEvents` (3000), decisions 1×
+  (6000), open loops 1.5× (9000); explicit constraints still never age out.
+  Distinct `expired:` and `aged:` coverage keys disclose each move once.
+  Threshold stays 0.62; no LLM or embeddings.
 
 ### UI wording note (v1.2.1 / v1.2.2)
 
