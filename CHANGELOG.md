@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.8.0 - 2026-12-28
+
+- **Explicit phase epoch.** Only a user message matching a strict structural
+  switch command (开始新任务/新任务：/切换到/换个任务/重置或清空待办, or
+  matching English commands) sets `phaseSwitchSeq`. Merge increments
+  `phaseEpoch` once per unique switch seq (last 64 remembered).
+- Open loops from earlier epochs are rendered under a dedicated dormant-task
+  section. They are not auto-closed, retired or deleted; raw recall is
+  unchanged. Checkpoint statements are assigned to the previous epoch and
+  cannot revive a dormant loop; a direct assistant restatement after the
+  switch is assigned the new epoch and returns to active.
+- New generated title/prefix are excluded from later extraction. Regression
+  covers casual follow-up not switching, explicit switch, replay idempotency,
+  checkpoint non-revival and direct-restatement revival. Backend suite passes
+  103 checks; clients and real rc.1 compatibility are rerun before release.
+  Threshold stays 0.62.
+
 ## 1.7.0 - 2026-12-28
 
 - **Explicit expiry.** User instructions containing an explicit absolute date

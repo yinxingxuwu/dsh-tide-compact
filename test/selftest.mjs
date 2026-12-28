@@ -321,7 +321,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.7.0');
+  assert.equal(VERSION, '1.8.0');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -2399,7 +2399,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.7.0');
+    assert.equal(status.version, '1.8.0');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);
@@ -2944,6 +2944,49 @@ await test('v1.7 explicit expiry hides only after the inclusive UTC day and aged
   assert.ok(activePart.includes('USER_FRESH_3000') && activePart.includes('DECISION_FRESH_5999') && activePart.includes('LOOP_FRESH_8999') && activePart.includes('必须永远保留的约束'));
   assert.ok(!activePart.includes('USER_OLD_3001') && !activePart.includes('DECISION_OLD_6001') && !activePart.includes('LOOP_OLD_9001'));
   assert.ok(oldPart.includes('USER_OLD_3001') && oldPart.includes('DECISION_OLD_6001') && oldPart.includes('LOOP_OLD_9001'));
+});
+
+await test('v1.8 only explicit phase switches dorm old loops; replay is idempotent; checkpoints cannot revive but direct restatement can', () => {
+  const switchEvent = { seq: 200, type: 'user/message', data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '开始新任务：整理日志清理流程。' }] } } };
+  const switchBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 200 ? switchEvent : undefined; } }, [200]);
+  assert.equal(switchBatch.phaseSwitchSeq, 200);
+  const casual = { seq: 202, type: 'user/message', data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '继续优化一下日志清理。' }] } } };
+  assert.equal(__test.extractMemoryAnchors({ eventAt(seq) { return seq === 202 ? casual : undefined; } }, [202]).phaseSwitchSeq, 0, 'ordinary follow-up never changes phase');
+
+  const base = __test.emptyMemoryLedger('phase-ledger');
+  base.folds = 2; base.maxSeq = 100;
+  base.openLoops = [{ seq: 50, text: '下一步检查旧任务未完成项。', weight: 4, source: 'assistant', firstSeq: 50 }];
+  let ledger = __test.mergeMemoryLedger(base, switchBatch, { at: 1, start: 200, end: 200 });
+  assert.equal(ledger.phaseEpoch, 1);
+  assert.deepEqual(ledger.phaseSwitchSeqs, [200]);
+  const dormantTitle = '旧任务休眠线索（显式任务阶段切换前的未完成；不自动关闭、不删除，原任务重申可恢复）';
+  let card = __test.renderMemoryAnchor(ledger, { maxChars: 5200, recallAvailable: true, now: Date.UTC(2026, 11, 20) });
+  let at = card.indexOf(dormantTitle);
+  assert.ok(at > 0, card);
+  assert.ok(!card.slice(0, at).includes('旧任务未完成项'), 'dormant loop leaves the active loop section');
+  assert.ok(card.slice(at).includes('[旧任务休眠]') && card.slice(at).includes('旧任务未完成项'));
+
+  const replay = __test.mergeMemoryLedger(ledger, switchBatch, { at: 2, start: 200, end: 200 });
+  assert.equal(replay.phaseEpoch, 1, 'replaying the same switch sequence cannot open another epoch');
+  assert.deepEqual(replay.phaseSwitchSeqs, [200]);
+
+  const checkpointEvent = { seq: 201, type: 'user/message', data: { source: { kind: 'compact-checkpoint' }, message: { role: 'user', content: [{ type: 'text', text: '<compacted-summary>\n下一步检查旧任务未完成项。\n</compacted-summary>' }] } } };
+  const checkpointBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 201 ? checkpointEvent : undefined; } }, [201]);
+  assert.ok(checkpointBatch.openLoops.some(item => item.text.includes('旧任务未完成项')));
+  const withCheckpoint = __test.mergeMemoryLedger(replay, checkpointBatch, { at: 3, start: 201, end: 201 });
+  const checkpointCard = __test.renderMemoryAnchor(withCheckpoint, { maxChars: 5200, recallAvailable: true, now: Date.UTC(2026, 11, 20) });
+  const checkpointDormantAt = checkpointCard.indexOf(dormantTitle);
+  assert.ok(checkpointDormantAt > 0);
+  assert.ok(!checkpointCard.slice(0, checkpointDormantAt).includes('旧任务未完成项'), 'checkpoint restatement cannot revive a dormant loop');
+
+  const directEvent = { seq: 203, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '下一步检查旧任务未完成项。' }] } } };
+  const directBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 203 ? directEvent : undefined; } }, [203]);
+  assert.ok(directBatch.openLoops.some(item => item.text.includes('旧任务未完成项')));
+  const revived = __test.mergeMemoryLedger(withCheckpoint, directBatch, { at: 4, start: 203, end: 203 });
+  const revivedCard = __test.renderMemoryAnchor(revived, { maxChars: 5200, recallAvailable: true, now: Date.UTC(2026, 11, 20) });
+  const revivedDormantAt = revivedCard.indexOf(dormantTitle);
+  const activeBeforeDormant = revivedDormantAt > 0 ? revivedCard.slice(0, revivedDormantAt) : revivedCard;
+  assert.ok(activeBeforeDormant.includes('旧任务未完成项'), 'direct restatement after the switch restores the loop to the active section');
 });
 
 await test('v1.2 a visible G card receives compact deltas for later folds, chains after admission, and falls back to a full card once folded', async () => {

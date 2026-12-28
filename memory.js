@@ -1,4 +1,4 @@
-// dsh-tide-compact — memory half (v1.7.0)
+// dsh-tide-compact — memory half (v1.8.0)
 //
 // Two deliberately separate ideas:
 //   1. A bounded, derived memory anchor distilled from committed compactions.
@@ -380,6 +380,14 @@ function explicitExpiry(text) {
   return null;
 }
 
+/** Explicit structural task switch only. Casual new topics, questions,
+ * assistant plans and checkpoint prose must never move the phase. */
+function explicitPhaseSwitch(text) {
+  const s = cleanInline(text).replace(/^(?:[>*#\-\s]+|\d+[.)、]\s*)/, '');
+  if (!s) return false;
+  return /^(?:(?:我们|咱们)?(?:现在|接下来)?(?:开始|开启|进入|切换到|换到|换个|换一个|新开一个|新建一个)(?:一个)?(?:新的?)?任务(?:[：:，,。！!\s]|$)|新任务[：:]|(?:重置|清空|重新开始)(?:全部)?(?:待办|任务|计划)(?:[：:，,。！!\s]|$)|(?:new task|start a new task|switch to a new task|reset (?:all )?(?:todos?|tasks?|plan))\b)/i.test(s);
+}
+
 /** Score explicit completed/verified work. Returns 0 for plans, questions,
  * unmet conditions and failures so a stale "must still do X" sentence cannot
  * be mislabeled as done. */
@@ -502,7 +510,7 @@ function checkpointBody(text) {
   return stripTideDerivedBlocks(raw.trim());
 }
 
-const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|助手过程笔记|已过时\/已取代线索|旧线索|已到期线索|本次增量(?:更新\/关闭|关闭)的旧线索)（/;
+const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|助手过程笔记|已过时\/已取代线索|旧线索|已到期线索|旧任务休眠线索|本次增量(?:更新\/关闭|关闭)的旧线索)（/;
 
 /** Remove Tide's own generated digest/card blocks before a checkpoint is
  * folded again. Without this round-trip guard, titles, provenance prefixes
@@ -543,6 +551,7 @@ function isDerivedMemoryLine(statement) {
   if (/^\[seq\s+\d+(?:\s*·[^\]]*)?\]/.test(s)) return true;
   if (/^\[旧线索\]/.test(s)) return true;
   if (/^\[已到期\]/.test(s)) return true;
+  if (/^\[旧任务休眠\]/.test(s)) return true;
   if (/^\[(?:已关闭\s*·|已取代\s*·|已撤回\s*·|已重跑更新\s*·|相对此前已显示状态\])/.test(s)) return true;
   if (/^\[(?:(?:待办|进行中|已完成)\s*·\s*seq\s+\d+|待核对[^\]]*)\]/.test(s)) return true;
   if (/^(?:此前可见锚点（|若那些旧卡已被折叠，|可能已被后续操作更新或推翻，冲突时以较新消息|需要旧原文、准确细节或遗漏内容时，|需要完整背景、旧原文或准确细节时，|见完成进展与原始日志。?)/.test(s)) return true;
@@ -558,7 +567,7 @@ export function emptyMemoryLedger(sessionId = '') {
     assistantNotes: [], supersededClaims: [], versionWinners: {},
     resolvedLoops: 0,
     todos: null, todoSeq: 0, toolCounts: {}, checkpointCount: 0,
-    maxSeq: 0, handoffMarks: {},
+    maxSeq: 0, phaseEpoch: 0, phaseSwitchSeqs: [], handoffMarks: {},
     compactionIds: [], reconcileThroughSeq: 0, reconcileInitialized: false, backfillDone: false,
   };
 }
@@ -574,6 +583,7 @@ export function extractMemoryAnchors(session, seqs) {
     events: 0, counts: { users: 0, assistants: 0, tools: 0, checkpoints: 0, synthetic: 0, others: 0, toolCalls: 0 },
     toolCounts: {}, instructions: [], decisions: [], completed: [], openLoops: [], closedLoops: [], artifacts: [], commands: [], errors: [], assistantNotes: [], todos: null,
     maxSeq: 0,
+    phaseSwitchSeq: 0,
   };
   const seenStatement = new Set();
   const toolNamesByCallId = new Map();
@@ -627,6 +637,7 @@ export function extractMemoryAnchors(session, seqs) {
       } else if (kind === undefined || kind === 'user') {
         batch.counts.users += 1;
         if (text) {
+          if (explicitPhaseSwitch(text) && Number.isFinite(seq) && seq > (Number(batch.phaseSwitchSeq) || 0)) batch.phaseSwitchSeq = seq;
           const expiresAt = explicitExpiry(text);
           let weight = 1;
           if (USER_CONSTRAINT_RE.test(text)) weight += 2;
@@ -1296,6 +1307,9 @@ function keepAtoms(existing, incoming, limit, { chronological = true, recentShar
       ...((Number.isFinite(Number(atom.expiresAt)) && Number(atom.expiresAt) > 0) || (Number.isFinite(Number(previous?.expiresAt)) && Number(previous?.expiresAt) > 0)
         ? { expiresAt: Number(atom.expiresAt) > 0 ? Number(atom.expiresAt) : Number(previous.expiresAt) }
         : {}),
+      ...((Number.isFinite(Number(atom.epoch)) || Number.isFinite(Number(previous?.epoch)))
+        ? { epoch: Math.max(Number(atom.epoch) || 0, Number(previous?.epoch) || 0) }
+        : {}),
     };
     // Reinsert so the newest occurrence is also the newest insertion.
     map.delete(key); map.set(key, next);
@@ -1374,6 +1388,10 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
   const base = previous && previous.version === MEMORY_VERSION ? previous : emptyMemoryLedger(meta.sessionId ?? previous?.sessionId ?? '');
   const knownIds = Array.isArray(base.compactionIds) ? base.compactionIds.filter(id => typeof id === 'string' && id) : [];
   const compactionId = typeof meta.compactionId === 'string' && meta.compactionId ? meta.compactionId : null;
+  const switchSeq = Number(batch?.phaseSwitchSeq) || 0;
+  const priorSwitchSeqs = Array.isArray(base.phaseSwitchSeqs) ? base.phaseSwitchSeqs.map(Number).filter(seq => Number.isFinite(seq) && seq > 0) : [];
+  const newPhaseSwitch = switchSeq > 0 && !priorSwitchSeqs.includes(switchSeq);
+  const phaseEpoch = Math.max(0, Math.floor(Number(base.phaseEpoch) || 0)) + (newPhaseSwitch ? 1 : 0);
   // Completed work gets its own larger old-milestone reserve than ordinary
   // decisions: even many recent "verified/passed" notes must not evict an
   // earlier release, fix or artifact-completion milestone.
@@ -1398,7 +1416,12 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
     if (!item || item.source !== 'checkpoint' || typeof item.text !== 'string') return true;
     const key = taskKey(item.text);
     return !(key.length >= 2 && closedTaskKeys.has(key) && !activeDirectKeys.has(key));
-  });
+  }).map(item => ({
+    ...item,
+    epoch: Number.isFinite(Number(item?.epoch))
+      ? Number(item.epoch)
+      : item?.source === 'checkpoint' ? Math.max(0, phaseEpoch - 1) : phaseEpoch,
+  }));
   const pendingLoops = keepAtoms(base.openLoops, incomingLoops, LIMITS.openLoops);
   const loopResolution = resolveLoopsWithCompletions(pendingLoops, completed);
   const resolvedAt = Number.isFinite(meta.at) ? meta.at : Date.now();
@@ -1414,6 +1437,8 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
     folds: (Number(base.folds) || 0) + 1,
     events: (Number(base.events) || 0) + (Number(batch?.events) || 0),
     maxSeq: Math.max(0, Number(base.maxSeq) || 0, Number(batch?.maxSeq) || 0, Number.isFinite(meta.end) ? meta.end : 0),
+    phaseEpoch,
+    phaseSwitchSeqs: [...new Set([...priorSwitchSeqs, ...(newPhaseSwitch ? [switchSeq] : [])])].slice(-64),
     handoffMarks: base.handoffMarks && typeof base.handoffMarks === 'object' ? base.handoffMarks : {},
     instructions: retracted.instructions,
     decisions: retracted.decisions,
@@ -1456,6 +1481,7 @@ export function memorySummary(ledger) {
   const count = key => Array.isArray(ledger[key]) ? ledger[key].length : 0;
   return {
     version: ledger.version ?? null, folds: Number(ledger.folds) || 0, events: Number(ledger.events) || 0,
+    phaseEpoch: Number(ledger.phaseEpoch) || 0,
     updatedAt: Number(ledger.updatedAt) || 0,
     anchors: { instructions: count('instructions'), decisions: count('decisions'), completed: count('completed'), openLoops: count('openLoops'), closedLoops: count('closedLoops'), resolvedLoops: Number(ledger.resolvedLoops) || 0, artifacts: count('artifacts'), commands: count('commands'), errors: count('errors'), assistantNotes: count('assistantNotes'), supersededClaims: count('supersededClaims'), versionWinners: Object.keys(ledger.versionWinners || {}).length, todos: Array.isArray(ledger.todos?.todos) ? ledger.todos.todos.length : 0, priorCheckpoints: Number(ledger.checkpointCount) || 0 },
     lastFold: ledger.lastFold ?? null,
@@ -1611,6 +1637,10 @@ export function sanitizeMemoryLedger(ledger) {
     reconcileInitialized: ledger.reconcileInitialized === true,
     backfillDone: ledger.backfillDone === true,
     maxSeq,
+    phaseEpoch: Math.max(0, Math.floor(Number(ledger.phaseEpoch) || 0)),
+    phaseSwitchSeqs: Array.isArray(ledger.phaseSwitchSeqs)
+      ? [...new Set(ledger.phaseSwitchSeqs.map(Number).filter(seq => Number.isFinite(seq) && seq > 0).map(seq => Math.floor(seq)))].slice(-64)
+      : [],
     handoffMarks,
     instructions,
     decisions,
@@ -1746,6 +1776,8 @@ export function renderMemoryAnchor(ledger, options = {}) {
   const aged = (item, kind = 'decision') => maxLedgerSeq > 0 && maxLedgerSeq - latestDirect(item) > ageThreshold(kind);
   const nowMs = Number.isFinite(Number(options?.now)) ? Number(options.now) : Date.now();
   const expired = item => Number.isFinite(Number(item?.expiresAt)) && Number(item.expiresAt) > 0 && Number(item.expiresAt) < nowMs;
+  const phaseEpoch = Math.max(0, Math.floor(Number(ledger.phaseEpoch) || 0));
+  const dormant = item => phaseEpoch > 0 && (Number(item?.epoch) || 0) < phaseEpoch;
   const directSeqNote = (item, direct) => direct !== Number(item.seq)
     ? `再次直接确认（原 seq ${Number(item.seq) || 0}）${item.source === 'checkpoint' ? ' · 前序检查点转述' : ''}`
     : '';
@@ -1808,13 +1840,17 @@ export function renderMemoryAnchor(ledger, options = {}) {
       const key = `loop:${item.source || ''}:${Number(item.firstSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
       const direct = latestDirect(item);
       const note = directSeqNote(item, direct);
-      return { key, old: aged(item, 'loop'), expired: expired(item), weight: Number(item.weight) || 0, direct, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 170)}` };
+      return { key, old: aged(item, 'loop'), expired: expired(item), dormant: dormant(item), weight: Number(item.weight) || 0, direct, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 170)}` };
     });
-  const loops = loopRows.filter(item => !item.old && !item.expired && uncovered(item.key));
+  const loops = loopRows.filter(item => !item.old && !item.expired && !item.dormant && uncovered(item.key));
   const oldClues = [...instructionRows, ...loopRows, ...decisionRows]
-    .filter(item => item.old && !item.expired && uncovered(`aged:${item.key}`))
+    .filter(item => item.old && !item.expired && !item.dormant && uncovered(`aged:${item.key}`))
     .sort((a, b) => (b.weight - a.weight) || (b.direct - a.direct))
     .map(item => ({ key: `aged:${item.key}`, text: `[旧线索] ${item.text}` }));
+  const dormantClues = loopRows
+    .filter(item => item.dormant && !item.expired && uncovered(`dormant:${item.key}`))
+    .sort((a, b) => (b.weight - a.weight) || (b.direct - a.direct))
+    .map(item => ({ key: `dormant:${item.key}`, text: `[旧任务休眠] ${item.text}` }));
   const expiredClues = [...instructionRows, ...loopRows, ...decisionRows]
     .filter(item => item.expired && uncovered(`expired:${item.key}`))
     .sort((a, b) => (b.weight - a.weight) || (b.direct - a.direct))
@@ -1888,6 +1924,7 @@ export function renderMemoryAnchor(ledger, options = {}) {
   const obsoleteTitle = '已过时/已取代线索（仅历史，不代表当前；原文仍可查）';
   const oldCluesTitle = '旧线索（较久未直接确认，仅降低展示优先级；可能已过时，原文仍可查）';
   const expiredTitle = '已到期线索（显式到期，仅历史，不代表当前；原文仍可查）';
+  const dormantTitle = '旧任务休眠线索（显式任务阶段切换前的未完成；不自动关闭、不删除，原任务重申可恢复）';
   const deltaTitle = '本次增量更新/关闭的旧线索（相对此前可见锚点；完整记录仍在原文）';
   const sections = [
     { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', entries: todos, weight: 0.08, max: 10, cap: 3200, priority: 1 },
@@ -1897,12 +1934,13 @@ export function renderMemoryAnchor(ledger, options = {}) {
     { title: decisionsTitle, entries: decisions, weight: 0.16, max: 12, cap: 6000, priority: 5 },
     { title: completedTitle, entries: completed, weight: 0.20, max: 16, cap: 6500, priority: 6 },
     { title: oldCluesTitle, entries: oldClues, weight: 0.06, max: 8, cap: 3000, priority: 7 },
-    { title: expiredTitle, entries: expiredClues, weight: 0.05, max: 6, cap: 1800, priority: 8 },
-    { title: obsoleteTitle, entries: obsoleteNotes, weight: 0.04, max: 4, cap: 1500, priority: 9 },
-    { title: notesTitle, entries: assistantNotes, weight: 0.03, max: 4, cap: 1800, priority: 10 },
-    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.06, max: 12, cap: 5000, priority: 11 },
-    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.03, max: 5, cap: 2500, priority: 12 },
-    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.03, max: 5, cap: 2500, priority: 13 },
+    { title: dormantTitle, entries: dormantClues, weight: 0.06, max: 8, cap: 3000, priority: 8 },
+    { title: expiredTitle, entries: expiredClues, weight: 0.05, max: 6, cap: 1800, priority: 9 },
+    { title: obsoleteTitle, entries: obsoleteNotes, weight: 0.04, max: 4, cap: 1500, priority: 10 },
+    { title: notesTitle, entries: assistantNotes, weight: 0.03, max: 4, cap: 1800, priority: 11 },
+    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.06, max: 12, cap: 5000, priority: 12 },
+    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.03, max: 5, cap: 2500, priority: 13 },
+    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.03, max: 5, cap: 2500, priority: 14 },
   ].filter(section => section.entries.length > 0);
   if (isDelta && sections.length === 0) return '';
 
