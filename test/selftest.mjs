@@ -320,12 +320,12 @@ function memoryFixture() {
 }
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
-await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.3.0');
-  assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
-  assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
+await test('budget arithmetic uses the official window fraction and a real safety reserve', () => {
+  assert.equal(VERSION, '1.3.1');
+  assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 73400, hard: 975176, threshold: 943718, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
+  assert.ok(budget.threshold < budget.hard && budget.hard < C && budget.messageBudget < budget.threshold);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
-  assert.ok(small.threshold <= small.hard && small.hard < small.messageBudget);
+  assert.ok(small.threshold <= small.hard && small.hard < 65536);
 });
 
 await test('weighted estimator prices CJK conservatively and does not read image payloads', () => {
@@ -340,7 +340,8 @@ await test('weighted estimator prices CJK conservatively and does not read image
   const combined = effectiveTotal({ totalTokens: 1000, surfaceTokens: 800 }, { tokens: 1200 });
   assert.equal(combined.overhead, 200);
   assert.equal(combined.weightedTotal, 1200 + 240);
-  assert.equal(combined.total, 1440);
+  assert.equal(combined.total, 1000, 'real provider usage is authoritative over the conservative character estimate');
+  assert.equal(effectiveTotal({ totalTokens: 0, surfaceTokens: 0 }, { tokens: 1200 }).total, 1200, 'weighted estimate remains the pre-meter fallback');
   assert.equal(effectiveTotal({ totalTokens: 2000, surfaceTokens: 1800 }, { tokens: 100 }).total, 2000);
 });
 
@@ -428,7 +429,7 @@ await test('partial model success then failure falls back to bounded extractive 
 await test('missing native engine fails closed; neither stale bc hint nor a private surface write is used', async () => {
   const h = makeHarness({ tokens: bigTokens(16), types: alternating(16), withEngine: false, bcHint: true });
   try {
-    await assert.rejects(() => runPre(h), /仍超过安全线 736724/);
+    await assert.rejects(() => runPre(h), /仍超过安全线 975176/);
     const st = readStatus(h).sessions[0];
     assert.equal(h.calls.engine, 0); assert.equal(st.stats.summarized, 0);
     assert.equal(st.stats.fallback, 0); assert.equal(st.last.phase, 'blocked');
@@ -442,7 +443,7 @@ await test('missing native engine fails closed; neither stale bc hint nor a priv
 await test('bc hint never bypasses hard line; uncompressible latest message fails closed', async () => {
   const h = makeHarness({ tokens: [100, 2000000], types: ['user/message'], withEngine: false, bcHint: true });
   try {
-    await assert.rejects(() => runPre(h), /仍超过安全线 736724/);
+    await assert.rejects(() => runPre(h), /仍超过安全线 975176/);
     const st = readStatus(h).sessions[0];
     assert.equal(st.last.phase, 'blocked'); assert.ok(st.last.error.includes('已阻止本次请求'));
     assert.equal(h.session.appended.length, 0);
@@ -479,7 +480,7 @@ await test('an internal AbortError without caller cancellation is a failed summa
 });
 
 await test('pruner runs first and can satisfy the budget without touching model summary', async () => {
-  const h = makeHarness({ tokens: bigTokens(8), types: alternating(8), withPruner: true });
+  const h = makeHarness({ tokens: bigTokens(10, 95000), types: alternating(11), withPruner: true });
   h.pruner.pruneSession = async sess => { h.calls.pruned += 1; for (const seq of sess.surface.nodes) { const ev = sess.eventAt(seq); if (ev.type === 'user/message') ev._tokens = 1000; } return { pruned: 4 }; };
   try {
     await runPre(h);
@@ -494,32 +495,33 @@ await test('hard failure with fallback disabled blocks only above the hard line;
     await assert.rejects(() => runPre(h), /仍超过安全线/);
     assert.equal(readStatus(h).sessions[0].last.phase, 'blocked'); assert.equal(h.session.appended.length, 0);
   } finally { fs.rmSync(h.dir, { recursive: true, force: true }); }
-  h = makeHarness({ tokens: [100, ...Array(7).fill(100000)], types: alternating(7), engineMode: 'fail', config: { allowExtractiveFallback: false } });
+  h = makeHarness({ tokens: [100, ...Array(10).fill(95000)], types: alternating(11), engineMode: 'fail', config: { allowExtractiveFallback: false } });
   try {
     await runPre(h);
     let st = readStatus(h).sessions[0]; assert.equal(st.last.phase, 'degraded-ok'); assert.match(st.last.warning, /仍高于软阈值/); assert.ok(st.last.total <= budget.hard && st.last.total > budget.threshold);
   } finally { fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
 
-await test('conservative CJK estimate triggers compaction even when raw heuristic meter is below threshold', async () => {
+await test('official usage stays authoritative over the conservative CJK estimate after the first real meter', async () => {
   const h = makeHarness({ tokens: [100, 100000, 100000, 100000, 100000], types: ['user/message', 'assistant/message', 'user/message', 'assistant/message'], engineMode: 'fail' });
   try {
     for (const seq of [2, 3, 4, 5]) {
       const ev = h.session.events.get(seq);
       const message = ev.type === 'user/message' ? ev.data : ev.data.message;
-      message.content = [{ type: 'text', text: '中'.repeat(150000) }];
+      message.content = [{ type: 'text', text: '中'.repeat(250000) }];
     }
     assert.ok(h.meter.measure(h.session).totalTokens < budget.threshold);
     await runPre(h);
     const st = readStatus(h).sessions[0];
-    assert.equal(st.stats.over, 1); assert.ok(st.stats.fallback >= 1); assert.equal(st.last.phase, 'fallback-ok');
-    assert.ok(st.last.rawTotal < st.last.total); assert.ok(st.last.total <= budget.threshold);
+    assert.equal(st.stats.over, 0); assert.equal(h.calls.engine, 0); assert.equal(st.last.phase, 'ok');
+    assert.equal(st.last.rawTotal, st.last.total); assert.ok(st.last.total <= budget.threshold);
     assert.ok(st.last.weightedSurface > st.last.rawTotal);
+    assert.ok(st.last.weightedSurface > budget.threshold, 'the old estimator would have crossed the threshold early');
   } finally { fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
 
 await test('v0.3 a degraded-ok status tells the truth when the extractive fallback was attempted but failed', async () => {
-  const h = makeHarness({ tokens: [100, ...Array(7).fill(100000)], types: alternating(7), engineMode: 'fail', extractiveHang: true, config: { summaryTimeoutMs: 60 } });
+  const h = makeHarness({ tokens: [100, ...Array(10).fill(95000)], types: alternating(11), engineMode: 'fail', extractiveHang: true, config: { summaryTimeoutMs: 60 } });
   try {
     await runPre(h);
     const st = readStatus(h).sessions[0];
@@ -704,7 +706,7 @@ await test('v0.3 an abandoned native transaction that eventually settles reopens
 });
 
 await test('v0.3 an unsettled timeout below the hard line is visible as native-pending instead of a comfortable or degraded success', async () => {
-  const h = makeHarness({ tokens: [100, ...Array(6).fill(100000), 70000], types: alternating(7), engineMode: 'stubborn-model', config: { summaryTimeoutMs: 60, maxSummaryFailures: 2 } });
+  const h = makeHarness({ tokens: bigTokens(10, 95000), types: alternating(11), engineMode: 'stubborn-model', config: { summaryTimeoutMs: 60, maxSummaryFailures: 2 } });
   try {
     await runPre(h);
     const st = readStatus(h).sessions[0];
@@ -723,7 +725,7 @@ await test('v0.3 an unsettled timeout below the hard line is visible as native-p
 });
 
 await test('v0.3 a real native commit that arrives just after the timeout is accepted as late success, not duplicated', async () => {
-  const h = makeHarness({ tokens: bigTokens(7), types: alternating(7), engineMode: 'late-success-model', config: { summaryTimeoutMs: 60, maxCompactionsPerStep: 1, allowExtractiveFallback: false } });
+  const h = makeHarness({ tokens: bigTokens(10, 95000), types: alternating(11), engineMode: 'late-success-model', config: { summaryTimeoutMs: 60, maxCompactionsPerStep: 1, allowExtractiveFallback: false } });
   try {
     await runPre(h);
     const st = readStatus(h).sessions[0];
@@ -794,7 +796,7 @@ await test('v0.3 caller cancellation never mutates a frozen abort reason and sti
 });
 
 await test('v0.3 a committed zero-saving extractive checkpoint is reported as committed but not as a successful reduction', async () => {
-  const h = makeHarness({ tokens: [100, ...Array(6).fill(100000), 70000], types: alternating(7), noProgress: true, config: { allowModelSummary: false, summaryTimeoutMs: 1000 } });
+  const h = makeHarness({ tokens: bigTokens(10, 95000), types: alternating(11), noProgress: true, config: { allowModelSummary: false, summaryTimeoutMs: 1000 } });
   try {
     await runPre(h);
     const st = readStatus(h).sessions[0];
@@ -934,19 +936,19 @@ await test('v0.4 a model summary that committed before a measurement failure is 
     assert.ok(!events.some(e => e.type === 'fallback-emergency'));
     // The next request remeasures the already committed surface and only
     // continues with the remaining old prefix. The first checkpoint is never
-    // replaced/charged again; it is the first of the normal 5-pass reduction.
+    // replaced/charged again; it is the first of the normal 4-pass reduction.
     const firstCheckpoint = h.session.appended[0];
     assert.ok(firstCheckpoint);
     h.calls.meterFailAfterCommit = false;
     await runPre(h);
     st = readStatus(h).sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(h.calls.engine, 5);
-    assert.equal(h.calls.summarized, 5);
-    assert.equal(st.stats.summarized, 5);
+    assert.equal(h.calls.engine, 4);
+    assert.equal(h.calls.summarized, 4);
+    assert.equal(st.stats.summarized, 4);
     assert.equal(h.session.appended[0], firstCheckpoint);
-    assert.equal(h.session.appended.length, 5);
-    assert.equal(st.stats.savedTokensApprox, 1600000, 'only the four recovered passes contribute savings; the first was already booked without an amount');
+    assert.equal(h.session.appended.length, 4);
+    assert.equal(st.stats.savedTokensApprox, 1200000, 'only the three recovered passes contribute savings; the first was already booked without an amount');
     assert.equal(st.stats.fallback, 0);
   } finally { fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
@@ -1090,7 +1092,7 @@ await test('v0.4 strength presets tune only automatic appetite; standard is the 
   assert.equal(resolveStrategy(standard, 'bogus'), standard);
   const light = resolveStrategy(standard, 'light');
   const deep = resolveStrategy(standard, 'deep');
-  assert.ok(Math.abs(light.thresholdRatio - standard.thresholdRatio * 1.08) < 1e-12);
+  assert.ok(Math.abs(light.thresholdRatio - Math.min(0.95, standard.thresholdRatio * 1.08)) < 1e-12);
   assert.ok(Math.abs(light.retainRatio - standard.retainRatio * 1.25) < 1e-12);
   assert.ok(Math.abs(light.summaryInputRatio - standard.summaryInputRatio * 0.85) < 1e-12);
   assert.equal(light.maxCompactionsPerStep, 8);
@@ -1143,7 +1145,7 @@ await test('v0.4 level toggle is atomic/validated, old-client payloads preserve 
     assert.equal(r.body.enabled, true);
     assert.equal(r.body.dryRun, false);
     assert.equal(r.body.level, 'deep');
-    assert.ok(r.body.config.thresholdRatio < 0.62);
+    assert.ok(r.body.config.thresholdRatio < normalizeConfig({}).thresholdRatio);
     let disk = JSON.parse(fs.readFileSync(path.join(h.dir, 'state.json'), 'utf8'));
     assert.equal(disk.level, 'deep');
     assert.equal(disk.enabled, true);
@@ -1178,7 +1180,7 @@ await test('v0.4 level toggle is atomic/validated, old-client payloads preserve 
     try {
       r = await routeCall(h3, '/tide-compact/state', null, { id: 'p' }, 'GET');
       assert.equal(r.body.level, 'deep', 're-applying the plugin reads the saved level');
-      assert.ok(r.body.config.thresholdRatio < 0.62);
+      assert.ok(r.body.config.thresholdRatio < normalizeConfig({}).thresholdRatio);
     } finally { h3.cleanup(); }
   } finally { try { h.cleanup(); } catch {} try { h2?.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
@@ -2365,9 +2367,9 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.3.0');
+    assert.equal(status.version, '1.3.1');
     assert.equal(st.memory.folds, h.calls.summarized);
-    assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
+    assert.equal(st.memory.events, 19, 'every event shadowed by committed folds is ingested; the recent tail stays raw at the official threshold');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);
     assert.equal(st.memoryPersistError, null);
     assert.equal(st.memoryDelivery.status, 'attached-to-pre-step');
@@ -2941,7 +2943,7 @@ await test('v0.7 immediate tide folds never advance the native reconciliation wa
     const st = status.sessions[0];
     assert.ok(h.calls.summarized >= 2, 'tide immediate fold path really ran several times');
     assert.equal(st.memory.folds, h.calls.summarized + 1, 'older native commit is still recorded despite newer immediate folds');
-    assert.equal(st.memory.events, 26, '24 original fixture events + the two original events covered by A');
+    assert.equal(st.memory.events, 21, '19 Tide-shadowed fixture events + the two original events covered by A; the recent tail stays raw');
     assert.equal(st.memory.lastFold.compactionId, 'native-earlier-A');
     assert.equal(st.memory.lastFold.mode, 'native-command');
     assert.ok(decision.messages[0].content[0].text.includes('禁止截屏'));

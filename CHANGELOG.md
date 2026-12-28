@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.1 - 2026-12-28
+
+Threshold-alignment patch. No memory or UI policy change.
+
+- **Real usage is authoritative.** `effectiveTotal()` previously returned
+  `max(rawTotal, weightedTotal)`. The conservative CJK/code character estimate
+  could price ~340k real tokens at ~650k, so Tide compacted when the DSH UI
+  showed only ~32% of the 1M window. Once `totalTokens > 0`, pressure decisions
+  now use that official meter alone; the weighted estimate remains only the
+  pre-first-meter fallback, diagnostic output and range-selection weight.
+- **Default threshold matches official Basic.** `thresholdRatio` is now 0.90
+  (was 0.62). The hard safety line is `contextWindow - safety` (975,176 on the
+  1,048,576 window) instead of `messageBudget - safety` (old 736,724), so the
+  90% soft threshold is reachable. On that window: threshold 943,718, hard
+  975,176. Light/standard/deep thresholds resolve to 0.95 / 0.90 / 0.756.
+- **Retention/summary budgets unchanged.** `reservedCompletion` remains
+  deducted from `messageBudget` for `retainTokens`, `summaryRangeBudget` and
+  `fallbackChunkBudget`; only the pressure threshold/hard-line basis follows
+  DSH Basic, which also does not deduct the routed output reservation.
+- Regressions updated to the new band and added coverage proving a real meter
+  below threshold wins over a much larger CJK estimate. Backend suite passes
+  99 checks; live/release clients and real DSH 0.4.0-rc.1 compatibility are
+  rerun before release.
+
 ## 1.3.0 - 2026-12-28
 
 Memory signal-quality release. No new compaction policy, no model/embedding

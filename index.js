@@ -1,4 +1,4 @@
-// dsh-tide-compact — host half (v1.3.0)
+// dsh-tide-compact — host half (v1.3.1)
 // A self-contained, window-aware context guard for DeepSeek Harness 0.3.0-rc.5.
 //
 // Contract:
@@ -58,7 +58,10 @@ const NATIVE_PREAMBLE = 'This is an automatically generated checkpoint condensin
 const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
   dryRun: false,
-  thresholdRatio: 0.62,
+  // Match DSH's stock Basic compaction threshold (0.9 of the routed model
+  // window). The guard used to combine this with a conservative character
+  // estimate, which made the UI show ~32% when Tide actually compacted.
+  thresholdRatio: 0.90,
   safetyRatio: 0.07,
   retainRatio: 0.16,
   summaryInputRatio: 0.52,
@@ -160,8 +163,11 @@ export function normalizeConfig(raw = {}) {
 }
 
 /**
- * Token-budget arithmetic. The soft threshold starts early. The hard line
- * leaves a final safety margin below the window's message budget.
+ * Token-budget arithmetic. The soft threshold follows the official window
+ * fraction; the hard line leaves a final safety margin below the full window.
+ * reservedCompletion is still used for the protected tail and summary ranges,
+ * but - like DSH's stock Basic policy - is not deducted from the pressure
+ * threshold itself.
  */
 export function computeBudget({ contextWindow, reservedCompletion = 0, config }) {
   const c = normalizeConfig(config);
@@ -170,8 +176,8 @@ export function computeBudget({ contextWindow, reservedCompletion = 0, config })
   const R = Math.max(0, Math.floor(Number.isFinite(reservedCompletion) ? reservedCompletion : 0));
   const messageBudget = C - R;
   if (messageBudget <= 0) throw new Error(`reserved completion ${R} leaves no message budget in window ${C}`);
-  const safety = Math.max(Math.min(c.minSafetyTokens, Math.floor(messageBudget * 0.25)), Math.floor(messageBudget * c.safetyRatio));
-  const hard = Math.max(1, messageBudget - safety);
+  const safety = Math.max(Math.min(c.minSafetyTokens, Math.floor(C * 0.25)), Math.floor(C * c.safetyRatio));
+  const hard = Math.max(1, C - safety);
   const threshold = Math.max(1, Math.min(Math.floor(C * c.thresholdRatio), hard));
   const retainTokens = Math.max(0, Math.floor(messageBudget * c.retainRatio));
   const summaryRangeBudget = Math.max(256, Math.floor(messageBudget * c.summaryInputRatio));
@@ -277,14 +283,18 @@ function conservativeSurface(session, cache) {
   return { tokens, weights };
 }
 
-/** Combine the official meter with the conservative surface estimate. */
+/** Combine the official meter with the conservative surface estimate.
+ * Once the provider has returned real usage, that meter is authoritative for
+ * pressure decisions so a conservative character estimate can never make Tide
+ * compact far earlier than the percentage shown by DSH. The weighted value is
+ * still reported for diagnostics and used only before the first real meter. */
 export function effectiveTotal(measurement, surfaceEstimate) {
   const rawTotal = Math.max(0, finite(measurement?.totalTokens, 0));
   const rawSurface = Math.max(0, finite(measurement?.surfaceTokens, rawTotal));
   const overhead = Math.max(0, rawTotal - rawSurface);
   const weightedSurface = Math.max(0, finite(surfaceEstimate?.tokens, 0));
   const weightedTotal = weightedSurface + Math.ceil(overhead * 1.2);
-  return { rawTotal, rawSurface, overhead, weightedSurface, weightedTotal, total: Math.max(rawTotal, weightedTotal) };
+  return { rawTotal, rawSurface, overhead, weightedSurface, weightedTotal, total: rawTotal > 0 ? rawTotal : weightedTotal };
 }
 
 /** Tool-call pairing balance for every cut of the current surface. */
