@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.5.0 - 2026-12-28
+
+- **Resumable oldest-first native backfill.** New/old sessions without a
+  ledger no longer import only the latest 8 native compactions and mark older
+  commits as recognized-but-skipped. `nativeBackfillBatchSize` (default 8,
+  clamped 1..64) selects the oldest unseen commits per pre-step in `endSeq`
+  order; `backfillDone` stays false until the remaining count is zero, and the
+  next pre-step resumes after the durable watermark. Progress is audited as
+  `memory-backfill-progress {found, selected, remaining, done}`. Existing
+  completed/fork ledger behavior is unchanged.
+- **English backend diagnostics.** The client now localizes degraded,
+  native-pending, fallback-ok and blocked summaries and maps stop reason codes
+  (transaction timeout, summary failure, engine unavailable, no progress,
+  post-commit measurement, etc.) into readable English. English panels no
+  longer leak raw Chinese backend warnings/errors; Chinese panels keep the
+  original text.
+- Backend suite now passes 100 checks (backfill test covers two batches,
+  resumption, completion and later fold); clients and real DSH 0.4.0-rc.1
+  compatibility are rerun before release. Threshold remains 0.62.
+
 ## 1.4.0 - 2026-12-28
 
 Recall completeness and memory patch. No threshold, compaction-policy or

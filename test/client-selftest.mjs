@@ -169,8 +169,13 @@ assert.ok(!view.errorText.includes('旧的 summary-failed'), 'a stale background
 assert.match(view.stopText, /summary-failed/);
 const enView = buildViewModel({ ok: true, version: '0.3.1', enabled: true, dryRun: false, sessions: [{ id: 'x', stats: {}, last: { phase: 'degraded-ok', warning: 'fell back but still above target', fallbackStopReason: 'transaction-timeout' } }] }, (k) => DICTS.en[k] || k, false).sessions[0];
 assert.match(enView.phaseText, /^Degraded pass/);
-assert.equal(enView.warningText, 'fell back but still above target');
-assert.match(enView.stopText, /^Stopped because: transaction-timeout/);
+assert.match(enView.warningText, /Context is still above the soft threshold/);
+assert.match(enView.warningText, /native transaction timed out/);
+assert.match(enView.stopText, /^Stopped because: native transaction timed out/);
+assert.doesNotMatch(enView.warningText + enView.stopText, /[\u4e00-\u9fff]/, 'English diagnostics never leak backend Chinese');
+const enBlocked = buildViewModel({ ok: true, version: '0.3.1', enabled: true, dryRun: false, sessions: [{ id: 'y', stats: {}, last: { phase: 'blocked', error: '中文拦截原因', fallbackStopReason: 'summary-failed' } }] }, (k) => DICTS.en[k] || k, false).sessions[0];
+assert.match(enBlocked.errorText, /^Compaction guard blocked this request \(model summary failed\)/);
+assert.doesNotMatch(enBlocked.errorText, /[\u4e00-\u9fff]/);
 // v0.4 policy and manual queue view-model states.
 assert.deepEqual(Object.keys(DICTS.zh).sort(), Object.keys(DICTS.en).sort(), 'zh/en dictionaries must expose identical keys');
 const en = (k) => DICTS.en[k] || k;

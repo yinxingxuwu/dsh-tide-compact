@@ -1,4 +1,4 @@
-// dsh-tide-compact — client half (v1.4.0)
+// dsh-tide-compact — client half (v1.5.0)
 // Adds 「设置 → 潮汐压缩」: live switch, simple strategy levels, a read-only
 // status view and an explicit one-shot "compress before my next send" queue.
 // Host state: GET /tide-compact/state; POST toggle / compact.
@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const STATE_URL = '/tide-compact/state';
     const TOGGLE_URL = '/tide-compact/toggle';
     const COMPACT_URL = '/tide-compact/compact';
-    const VERSION_FALLBACK = '1.4.0';
+    const VERSION_FALLBACK = '1.5.0';
 
     const DICTS = {
       zh: {
@@ -292,8 +292,39 @@ window.__ModuleLoader__.load({
       if (kind === 'none') return t('baselineNone');
       return kind || '—';
     }
-    function buildViewModel(state, t, busyArg) {
+    const STOP_REASON_EN = {
+      'native-transaction-pending': 'previous native transaction still pending',
+      'summary-failed': 'model summary failed',
+      'summary-timeout': 'model summary timed out',
+      'transaction-error': 'native transaction failed',
+      'transaction-timeout': 'native transaction timed out',
+      'engine-unavailable': 'native compaction engine unavailable',
+      'no-progress': 'no measurable reduction',
+      'post-commit-measure-error': 'post-commit measurement failed',
+      'extract-no-progress': 'extractive fallback made no progress',
+    };
+    function englishStopReason(code) {
+      const key = String(code || '').trim();
+      if (!key) return 'not confirmed';
+      return STOP_REASON_EN[key] || key.replace(/[-_]+/g, ' ');
+    }
+    function englishWarning(last) {
+      if (last.phase === 'native-pending') {
+        return last.manual
+          ? 'Manual compaction could not confirm completion because the previous native transaction has not settled; no second attempt was started.'
+          : 'Context remains above the soft threshold but below the hard line. The previous native compaction transaction has not settled; the request is allowed, but compaction is not confirmed complete.';
+      }
+      if (last.phase === 'degraded-ok') {
+        if (last.manualOutcome === 'not-reduced') return 'Manual compaction committed, but the conservative estimate did not decrease; no reduction is claimed and no second attempt was made.';
+        if (last.manualOutcome === 'measure-failed') return 'Compaction committed, but post-commit measurement failed; the current size is unconfirmed.';
+        return `Context is still above the soft threshold but below the hard line. Model summary: ${last.fallbackStopReason ? englishStopReason(last.fallbackStopReason) : 'not enough reduction'}; extractive fallback ${last.fallbackCommitted ? 'committed without reaching the soft threshold' : 'did not complete'}.`;
+      }
+      if (last.phase === 'fallback-ok') return `Model summary was unavailable; deterministic extractive fallback completed.${last.fallbackStopReason ? ` Reason: ${englishStopReason(last.fallbackStopReason)}.` : ''}`;
+      return 'Tide Compact needs attention; see the audit log or Settings → Tide Compact.';
+    }
+    function buildViewModel(state, t, busyArg, langArg) {
       const busy = Boolean(busyArg);
+      const lang = langArg || (t('off') === 'OFF' ? 'en' : 'zh');
       const busyAction = typeof busyArg === 'string' ? busyArg : '';
       const enabled = !!(state && state.enabled);
       const dryRun = !!(state && state.dryRun);
@@ -374,11 +405,11 @@ window.__ModuleLoader__.load({
           budgetText: Number.isFinite(Number(last.threshold)) ? fill(t('sessionBudget'), { threshold: fmt(last.threshold), hard: fmt(last.hard), reserved: fmt(last.reserved), retain: fmt(last.retainTokens ?? 0) }) : '',
           baselineText: last.baseline ? baselineLabel(last.baseline, t) : '',
           statsText: fill(t('statsLine'), { checks: fmt(st.checks), over: fmt(st.over), pruned: fmt(st.pruned), summarized: fmt(st.summarized), fallback: fmt(st.fallback), saved: fmt(st.savedTokensApprox) }),
-          warningText: typeof last.warning === 'string' && last.warning ? String(last.warning).slice(0, 320) : '',
-          stopText: last.fallbackStopReason && last.fallbackStopReason !== 'not-needed' ? fill(t('stopLine'), { reason: String(last.fallbackStopReason).slice(0, 100) }) : '',
+          warningText: typeof last.warning === 'string' && last.warning ? (lang === 'en' ? englishWarning(last) : String(last.warning).slice(0, 320)) : '',
+          stopText: last.fallbackStopReason && last.fallbackStopReason !== 'not-needed' ? fill(t('stopLine'), { reason: lang === 'en' ? englishStopReason(last.fallbackStopReason) : String(last.fallbackStopReason).slice(0, 100) }) : '',
           // The current turn's block reason is more important than a stale
           // background error kept for diagnostics.
-          errorText: last.error ? String(last.error).slice(0, 280) : (s.lastError ? fill(t('lastError'), { message: String(s.lastError.message || '').slice(0, 220) }) : ''),
+          errorText: last.error ? (lang === 'en' ? `Compaction guard blocked this request (${englishStopReason(last.fallbackStopReason || last.phase || 'blocked')}). Check the audit log or disable Tide Compact and retry.` : String(last.error).slice(0, 280)) : (s.lastError ? fill(t('lastError'), { message: lang === 'en' ? 'previous background failure; see the audit log' : String(s.lastError.message || '').slice(0, 220) }) : ''),
           running: !!s.running,
           manualState, manualLabel, manualDisabled: manualState !== 'ready', manualDisabledReason, manualHintText, manualLastText,
           saveText: Number.isFinite(Number(last.saved)) && Number(last.saved) > 0 ? `-${fmt(last.saved)}` : '',
@@ -496,7 +527,7 @@ window.__ModuleLoader__.load({
         }
       }, [state, beginRequest]);
 
-      const vm = buildViewModel(state, t, busy ? action : false);
+      const vm = buildViewModel(state, t, busy ? action : false, lang);
       const enabled = vm.enabled;
       const dryRun = vm.dryRun;
       const brand = 'var(--dsw-alias-brand-primary, #e2559a)';

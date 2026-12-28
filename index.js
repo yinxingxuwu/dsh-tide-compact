@@ -1,4 +1,4 @@
-// dsh-tide-compact — host half (v1.4.0)
+// dsh-tide-compact — host half (v1.5.0)
 // A self-contained, window-aware context guard for DeepSeek Harness 0.3.0-rc.5.
 //
 // Contract:
@@ -79,6 +79,7 @@ const DEFAULT_CONFIG = Object.freeze({
   maxFallbackCheckpointsPerStep: 16,
   memoryEnabled: true,
   memoryAnchorChars: 5200,
+  nativeBackfillBatchSize: 8,
   maxSummaryFailures: 2,
   failureCooldownMs: 300000,
   dataDir: '~/.dsh/tide-compact',
@@ -155,6 +156,7 @@ export function normalizeConfig(raw = {}) {
     maxFallbackCheckpointsPerStep: Math.round(clamp(finite(c.maxFallbackCheckpointsPerStep, DEFAULT_CONFIG.maxFallbackCheckpointsPerStep), 1, 32)),
     memoryEnabled: c.memoryEnabled !== false,
     memoryAnchorChars: Math.round(clamp(finite(c.memoryAnchorChars, DEFAULT_CONFIG.memoryAnchorChars), 800, 12000)),
+    nativeBackfillBatchSize: Math.round(clamp(finite(c.nativeBackfillBatchSize, DEFAULT_CONFIG.nativeBackfillBatchSize), 1, 64)),
     maxSummaryFailures: Math.round(clamp(finite(c.maxSummaryFailures, DEFAULT_CONFIG.maxSummaryFailures), 1, 20)),
     failureCooldownMs: Math.round(clamp(finite(c.failureCooldownMs, DEFAULT_CONFIG.failureCooldownMs), 5000, 86_400_000)),
     dataDir: expandHome(c.dataDir || DEFAULT_CONFIG.dataDir),
@@ -858,15 +860,14 @@ export function apply(ctx, rawConfig = {}) {
     }
   }
 
-  const NATIVE_BACKFILL_LIMIT = 8;
-
   /**
    * Read-only reconciliation with native compaction transactions in the
    * append-only log. This is how the stock /compact command (compactNow, idle
    * maintenance) and other BasicCompactionEngine commits get the same memory.
    * Tide's immediate hooks also store a compactionId; overlap is ignored.
-   * New sessions may seed from at most the latest 8 already-committed native
-   * folds. A ledger written by v0.6 is migrated by recognizing only historic
+   * A new/old session without a ledger backfills already-committed native
+   * folds oldest-first in bounded batches, resuming on later pre-steps until
+   * the whole history is imported. A ledger written by v0.6 is migrated by recognizing only historic
    * commits at/behind its updatedAt; later commits are processed normally.
    */
   async function reconcileNativeCompactions(st, session, agent) {
@@ -910,15 +911,16 @@ export function apply(ctx, rawConfig = {}) {
       let watermark = Number(ledger.reconcileThroughSeq) || 0;
       let unseen = candidates.filter(c => !known.has(c.compactionId) && !(watermark > 0 && Number(c.endSeq) <= watermark));
       let pending = unseen;
+      let backfillSelected = false;
       if (!migratedLegacy && ledger.backfillDone !== true) {
-        pending = seededSession ? unseen : unseen.slice(-NATIVE_BACKFILL_LIMIT);
-        const selected = new Set(pending.map(c => c.compactionId));
-        const skipped = unseen.filter(c => !selected.has(c.compactionId));
+        backfillSelected = true;
+        pending = seededSession ? unseen : unseen.slice(0, cfg.nativeBackfillBatchSize);
+        const remaining = unseen.length - pending.length;
+        const done = remaining === 0;
         ledger = {
           ...ledger,
-          compactionIds: [...new Set([...known, ...skipped.map(c => c.compactionId)])].slice(-MAX_TRACKED_COMPACTIONS),
-          reconcileThroughSeq: Math.max(watermark, ...skipped.map(c => Number(c.endSeq) || 0)),
-          reconcileInitialized: true, backfillDone: true,
+          reconcileInitialized: true,
+          backfillDone: done,
         };
         st.memory = ledger;
         if (ledger.folds > 0) {
@@ -928,7 +930,7 @@ export function apply(ctx, rawConfig = {}) {
           if (error) { st.memoryPersistError = error; audit('memory-write-error', { session: sid, error, folds: ledger.folds, stage: 'backfill-baseline' }, 'warn'); }
           else st.memoryPersistError = null;
         }
-        if (skipped.length > 0) audit('memory-backfill-bounded', { session: sid, found: unseen.length, selected: pending.length, olderNotImported: skipped.length });
+        audit('memory-backfill-progress', { session: sid, found: unseen.length, selected: pending.length, remaining, done });
       }
       // Advance the durable watermark only over a contiguous prefix of the
       // ordered native log whose transactions are already recognized. A newer
@@ -950,7 +952,15 @@ export function apply(ctx, rawConfig = {}) {
         if (error) { st.memoryPersistError = error; audit('memory-write-error', { session: sid, error, folds: st.memory.folds, stage: 'reconcile-watermark' }, 'warn'); }
         else st.memoryPersistError = null;
       };
-      if (pending.length === 0) { advanceKnown(); return; }
+      if (pending.length === 0) {
+        if (backfillSelected && st.memory.backfillDone !== true) {
+          st.memory = { ...st.memory, backfillDone: true };
+          const error = writeAtomic(memoryFileFor(st.id), JSON.stringify(st.memory), true);
+          if (error) { st.memoryPersistError = error; audit('memory-write-error', { session: sid, error, stage: 'backfill-done' }, 'warn'); }
+        }
+        advanceKnown();
+        return;
+      }
       try { await flush(adapters(agent), session); }
       catch (error) {
         st.memoryHandoffPaused = true;

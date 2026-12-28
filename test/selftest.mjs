@@ -321,7 +321,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.4.0');
+  assert.equal(VERSION, '1.5.0');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -2399,7 +2399,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.4.0');
+    assert.equal(status.version, '1.5.0');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);
@@ -2777,37 +2777,47 @@ await test('v0.7 native /compact commit is reconciled after next(), updates memo
   } catch (error) { console.error(readStatus(h)?.sessions?.[0]); throw error; } finally { try { h.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
 
-await test('v0.7 new session backfill is bounded to latest 8 native commits; later native fold advances ledger but keeps one visible card', async () => {
+await test('v1.5 native backfill runs oldest-first in bounded batches and resumes until complete; later fold keeps one visible card', async () => {
   const h = makeHarness({ tokens: Array(9).fill(100), types: ['user/message', 'assistant/message', 'user/message', 'assistant/message', 'user/message', 'assistant/message', 'user/message', 'assistant/message', 'user/message'] });
   try {
     const base = Date.now() - 2000;
     for (let i = 1; i <= 10; i++) appendNativeCompaction(h, { id: `historic-${String(i).padStart(2, '0')}`, seqs: [2, 3], time: base + i, sourceCommandId: `old-cmd-${i}`, replace: false });
     const decision = await runPreDecision(h);
     let st = readStatus(h).sessions[0];
-    assert.equal(st.memory.folds, 8, 'only latest eight historic native commits are imported');
+    assert.equal(st.memory.folds, 8, 'first bounded batch imports the oldest eight historic native commits');
     assert.equal(st.memory.events, 16);
-    assert.equal(st.memory.lastFold.compactionId, 'historic-10');
+    assert.equal(st.memory.lastFold.compactionId, 'historic-08');
     assert.equal(decision.messages.length, 1);
     assert.ok(decision.messages[0].content[0].text.includes('· G8】'));
-    const disk = JSON.parse(fs.readFileSync(path.join(h.dir, 'memory', fs.readdirSync(path.join(h.dir, 'memory'))[0]), 'utf8'));
-    assert.equal(disk.compactionIds.length, 10, 'two older commits are marked recognized but not imported');
-    assert.equal(disk.compactionIds.includes('historic-01') && disk.compactionIds.includes('historic-02'), true);
-    assert.ok(disk.reconcileThroughSeq > 0, 'durable high-water mark also prevents old dropped IDs from resurrecting');
+    let disk = JSON.parse(fs.readFileSync(path.join(h.dir, 'memory', fs.readdirSync(path.join(h.dir, 'memory'))[0]), 'utf8'));
+    assert.equal(disk.compactionIds.length, 8, 'only imported commits are recognized after the first batch');
+    assert.equal(disk.compactionIds.includes('historic-01') && disk.compactionIds.includes('historic-08'), true);
+    assert.equal(disk.backfillDone, false, 'two older commits remain queued for a later pre-step');
+    assert.ok(disk.reconcileThroughSeq > 0, 'durable high-water mark covers the imported prefix');
     const audit = readAuditEvents(h);
-    const bounded = audit.find(e => e.type === 'memory-backfill-bounded');
-    assert.deepEqual([bounded.found, bounded.selected, bounded.olderNotImported], [10, 8, 2]);
+    const progress = audit.find(e => e.type === 'memory-backfill-progress');
+    assert.deepEqual([progress.found, progress.selected, progress.remaining, progress.done], [10, 8, 2, false]);
     assert.equal(audit.filter(e => e.type === 'memory-updated' && e.origin === 'native-observer').length, 8);
     h.session.append('user/message', decision.messages[0]);
-    assert.equal((await runPreDecision(h)).messages.length, 0);
+    const resumed = await runPreDecision(h);
+    assert.equal(resumed.messages.length, 0, 'remaining old facts add no new lines over the visible G8 card');
+    st = readStatus(h).sessions[0];
+    assert.equal(st.memory.folds, 10, 'second pre-step finishes the remaining two historic commits');
+    assert.equal(st.memory.lastFold.compactionId, 'historic-10');
+    disk = JSON.parse(fs.readFileSync(path.join(h.dir, 'memory', fs.readdirSync(path.join(h.dir, 'memory'))[0]), 'utf8'));
+    assert.equal(disk.backfillDone, true);
+    const completed = readAuditEvents(h).find(e => e.type === 'memory-backfill-progress' && e.done === true);
+    assert.deepEqual([completed.found, completed.selected, completed.remaining], [2, 2, 0]);
     appendNativeCompaction(h, { id: 'historic-11', seqs: [2, 3], time: Date.now() + 5, replace: false });
     const next = await runPreDecision(h);
     assert.equal(next.messages.length, 0, 'G8 still visible and the repeated facts add no new lines, so no duplicate delta is stacked');
     st = readStatus(h).sessions[0];
-    assert.equal(st.memory.folds, 9);
-    assert.equal(st.memory.events, 18);
+    assert.equal(st.memory.folds, 11);
+    assert.equal(st.memory.events, 22);
     assert.equal(st.memory.lastFold.compactionId, 'historic-11');
-    const deferred = readAuditEvents(h).find(e => e.type === 'memory-handoff-deferred' && e.reason === 'no-new-lines-since-visible-anchor');
-    assert.ok(deferred && deferred.generation === 9 && deferred.activeGeneration === 8);
+    const deferredEvents = readAuditEvents(h).filter(e => e.type === 'memory-handoff-deferred');
+    const deferred = deferredEvents.find(e => e.reason === 'no-new-lines-since-visible-anchor' && e.generation === 11);
+    assert.ok(deferred && deferred.activeGeneration === 8, JSON.stringify(deferredEvents.slice(-5)).slice(0, 700));
   } catch (error) { console.error(readStatus(h)?.sessions?.[0]); throw error; } finally { try { h.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
 });
 

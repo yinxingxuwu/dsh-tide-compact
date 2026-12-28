@@ -1,4 +1,4 @@
-# dsh-tide-compact v1.4.0 — window-aware, fail-closed context compaction for DSH.
+# dsh-tide-compact v1.5.0 — window-aware, fail-closed context compaction for DSH.
 #
 # This bundle inserts the Host plugin (guard, routes, /tide, working memory and
 # UI) and replaces the isolated compaction provider in the shipped `standard`
@@ -28,6 +28,7 @@
         maxFallbackCheckpointsPerStep: 16
         maxSummaryFailures: 2
         failureCooldownMs: 300000
+        nativeBackfillBatchSize: 8
         dataDir: '~/.dsh/tide-compact'
 
 # Standard-preset takeover for DSH 0.4.0-rc.1 (generated from the shipped
