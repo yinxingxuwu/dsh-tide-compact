@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.3.0 - 2026-12-28
+
+Memory signal-quality release. No new compaction policy, no model/embedding
+conflict judge and no host UI replacement.
+
+- **Assistant process narration is low-trust.** Audit verdicts, remaining-work
+  snapshots, candidate fixes and old self-test narration become
+  `assistantNotes` instead of durable decisions/completions. Real landed
+  outcomes (`修复了`, `跑过了`, `全部通过`, explicit publish completion) stay
+  completed. Legacy ledgers are reclassified on sanitize without deleting
+  text.
+- **Tool-aware evidence extraction.** Only execution tools (bash/shell/pwsh/
+  cmd/run/etc.) scan arbitrary output; read/grep/web/wait_agent prose and
+  source excerpts never become errors. Real compiler/runner/test failures and
+  structured JSON failure envelopes are captured; `isError:true` remains an
+  explicit signal. Error atoms persist `verified` so clipping the keyword
+  cannot erase them on reload. `isError:false` and zero-error output stay clean.
+- **Semantic version supersession.** Selftest/publish families keep the
+  highest full semver (`1.10 > 1.9`, stable > rc, `rc.10 > rc.2`), same-version
+  rerun keeps the latest direct result, late lower versions cannot revive and
+  distinct packages/ids stay separate. Superseded entries remain in history and
+  delta/full cards explicitly say replaced or same-version rerun. A bounded
+  `versionWinners` map survives history/active-item eviction.
+- **Explicit retraction with authority and polarity.** User constraints/
+  decisions can be withdrawn by direct user wording; assistant decisions can
+  retire only their own decision lineage. Questions, conditions, proposals,
+  warnings, double negatives and opposite-polarity rules never match.
+  A→B→A→B reassertion is supported with fixed-size hash lineage, including
+  split sentences and >520-char messages. Retracted constraints are masked in
+  their long base brief; long briefs no longer render promoted constraints
+  twice.
+- **Render priority and exact rules.** Active todos, open loops and explicit
+  constraints get the first floor; completed milestones yield at 600 chars and
+  return at 800+. Explicit constraints render whole up to 800 chars. Real
+  `[已完成]`/`[待办]` status lines are extracted again while generated Tide
+  lines (`[待办 · seq N]`, `[已取代 ·`, etc.) stay filtered.
+- **Linear redaction and replay guards.** URL basic-auth redaction uses a
+  linear scanner on dense URL lists (no quadratic backtracking); `xapp-` Slack
+  tokens are redacted. Tool-output copies of memory cards/ledger dumps and
+  mixed-version single lines cannot self-feed as current completions.
+- **Review gates and limits.** Two independent audits found no P0; all P1 and
+  P2 findings (authority/polarity/long-message retraction, completion/note
+  false classification, error misses/prose/truncation, prerelease/version
+  wording/history cap, exact-rule duplication, full-card notices, URL
+  backtracking) are fixed and regression-tested. Backend suite now passes 99
+  checks; client action tests and real DSH 0.4.0-rc.1 compatibility run before
+  release. Not included: host chat `compact` title wrapper, recall seq fallback/
+  tool-call search, retraction history beyond the bounded 40-entry notice log.
+
 ## 1.2.2 - 2026-12-28
 
 Audit-hardening release. No new compaction policy.

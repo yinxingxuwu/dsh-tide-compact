@@ -20,6 +20,7 @@
 - **完成后不丢账（v1.1）**：压缩后的锚点新增“已完成/已验证进展”独立栏，优先保留已发布、已修复、已验证、已写入等完成事实，不再让它们和普通旁白争抢决策栏。助手的完成陈述、待办工具里 `completed` 的任务、旧工具输出里明确的通过/发布线索会分开记录；后续完成证据会关闭同主题的旧“未完成”线索；升级后旧账本会自动迁移已有完成句和待办历史，不需要重建会话。
 - **旧卡可叠增量，但不重复灌账（v1.2）**：折叠进来的 Tide 检查点、完整记忆卡和增量卡不会再被自己当成新事实二次抽取。旧卡仍可见时只补“尚未完整显示或状态已更新”的条目；覆盖按实际渲染指纹累计，紧预算漏掉的条目、重开的同句待办、再次完成和具体关闭的旧待办都不会被水位永久压掉。`tide_recall` 支持 rc.5 的 `seq 0`，按实际容量如实显示命中数，并在截取片段前脱敏整段凭据形态。
 - **审计加固（v1.2.2）**：修复 URL 基本认证脱敏正则在超长无空格字符串上的二次回溯（pre-step / recall 可被卡住）；凭据先在完整文本脱敏再截断，补 Slack、Cookie 多值、含空格引号值、空用户名 URL 等形态。fork / side / rewind 子会话从完整继承前缀重建账本，不再只回填最近 8 次折叠；没有本会话 mark 的父卡会回退为一张全量基线而不是永久 defer。约束/决定/完成/loop 显示最新直接 `seq`，重申标明原 seq；缺首行的引用卡、旧 delta 尾句和 `tide_recall` 输出不再被二次抽取。sanitize 强制执行所有上限，已分类的完成线索不会因截断丢关键词而在重载时消失；已关闭 loop 不被低信任检查点复活。设置页补全模型切换/溢出恢复仍继承官方的披露与实例版本。
+- **记忆信号质量（v1.3.0）**：助手/检查点的审计快照、候选修法和旧版本自测自述降为“助手过程笔记”，真实落地完成保留。错误/完成抽取按工具名与显式证据收窄，read/grep/web 的源码和散文不再污染；错误分类随账本持久化。验证/发布族按完整 semver（含 prerelease）只展示最新，旧结果留历史并在全量/增量卡说明取代或同版本重跑。用户可显式撤回旧约束/决定，助手只能撤回自己的决定，问句/条件/建议/双重否定不会误撤；重申链 A→B→A→B 用指纹保存，长 brief 同步遮蔽已撤回约束。预算优先当前待办/未完成/约束，明确约束最多 800 字，长 brief 不再重复整段；真实方括号状态行恢复抽取。另修复密集 URL 列表脱敏二次回溯并补 `xapp-`。不引入模型/embedding 冲突判断，宿主聊天卡 `compact` 标题仍不改。
 
 ### 适合谁
 
@@ -110,6 +111,17 @@ original append-only session history.
   `tide_recall` outputs are never re-ingested; sanitize enforces all limits and
   preserves classified completions across reload; closed loops stay closed
   against low-trust checkpoint restatements.
+- **Memory signal quality (v1.3.0)** — source-aware demotion of assistant
+  audit/proposal narration; tool-type-gated error and completion extraction
+  with persisted classification; full-semver supersession for versioned
+  test/publish evidence with explicit replacement notices and same-version
+  rerun wording; authority- and polarity-safe explicit retraction with
+  reassertion lineage across long, split and re-stated messages; exact
+  constraints up to 800 chars and active-work-first render budgets; real
+  bracket-labelled status lines restored while generated Tide lines stay
+  filtered. Dense URL credential lists are linear and Slack `xapp-` tokens are
+  redacted. No model/embedding conflict judge is added; the host chat
+  `compact` title remains untouched.
 
 ### UI wording note (v1.2.1 / v1.2.2)
 

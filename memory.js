@@ -1,4 +1,4 @@
-// dsh-tide-compact — memory half (v1.2.2)
+// dsh-tide-compact — memory half (v1.3.0)
 //
 // Two deliberately separate ideas:
 //   1. A bounded, derived memory anchor distilled from committed compactions.
@@ -31,14 +31,23 @@ const LIMITS = Object.freeze({
   commands: 100,
   errors: 60,
   todos: 80,
+  assistantNotes: 24,
+  supersededClaims: 40,
+  versionWinners: 512,
 });
 
 const DECISION_RE = /(决定|结论|最终|采用|改成|改为|已改|已经|已完成|完成|修好|通过|验证|确认|根因|发现|保留|不再|必须|不能|不要|禁止|只认|关键|结果|失败|成功|已部署|已上线|已恢复|已写入|已修复|resolved|fixed|passed|failed|decided|adopted|changed to|root cause|conclusion|verified|implemented|completed|deployed|preserved|must not|do not)/i;
 const USER_CONSTRAINT_RE = /(必须|不要|不能|禁止|只认|记住|以后|偏好|始终|千万别|一定要|统一|默认|always|never|must|prefer|remember|do not|don't)/i;
 const STRONG_RE = /(决定|结论|最终|根因|修好|已完成|已部署|已恢复|已修复|resolved|fixed|root cause|decided|completed|deployed)/i;
 const OPEN_RE = /(\bTODO\b|FIXME|待办|待处理|待确认|待补|还需|仍需|尚未|还没|下一步|接下来|后续|未完成|遗留|阻塞|remaining|follow[- ]?up|next step|to do|pending)/i;
-const ERROR_RE = /(error\b|\bfailed\b|\bfailure\b|\bexception\b|\btimed? ?out\b|\bnot found\b|\brefused\b|\bexit code [1-9]\d*\b|失败|错误|异常|超时|拒绝|找不到)/i;
 const ZERO_ERRORS_RE = /(?:\b0|\bno)\s+(?:\w+\s+){0,2}(?:errors?|failures?|failed|problems?)\b|\b(?:errors?|failures?|failed)\s*[:=]\s*0\b/i;
+// Failures worth preserving must look like an actual execution failure, not
+// prose that merely contains the word "error"/"failure" ("failure modes",
+// documentation, or a code line printed by grep/read).
+const ERROR_EVIDENCE_RE = /^(?:[A-Za-z_$][\w.$]*(?:Error|Exception)|error(?:\[[A-Z0-9]+\])?:|ERROR\b|Fatal|FATAL|Exception|Traceback|File\s+"[^"]+",\s*line\s+\d+|npm (?:ERR!|error\b)|fatal:|bash:|sh:|zsh:|pwsh|powershell|cmd(?:\.exe)?:|curl:\s*\(\d+\)|FAIL(?:ED)?\b|--- FAIL:|[✗✘✖]\s*|ℹ\s+fail\b|make(?:\[\d+\])?:\s+\*\*\*|undefined:\s|(?:ENOENT|EACCES|EPERM|ECONNREFUSED|ETIMEDOUT)\b|[\w.-]+:\s+(?:.*\b)?(?:cannot create|Permission denied|No such file or directory)\b|[\w.-]+:\s+(?:\d+:)?\s*command not found\s*$)/;
+const ERROR_EVIDENCE_ANY_RE = /\b(?:AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|Error):|(?:^|\s)[A-Za-z_$][\w.$]*(?:Error|Exception):|\b(?:exit code|exited with(?: code| status)?)\s*[1-9]\d*\b|\bfetch failed\b|\b(?:ENOENT|EACCES|EPERM|ECONNREFUSED|ETIMEDOUT)\b|\berror\[E\d+\]:|\.(?:[cm]?js|jsx?|tsx?|py|go|rs|java|c|cc|cpp|h):\d+(?::\d+)?:\s*(?:fatal )?error:|\.(?:tsx?|jsx?|mjs|cjs)\(\d+,\d+\):\s*error TS\d+|:\s*(?:error|undefined):\s|\bError TS\d+\b|\b\d+\s+failed(?:,\s*\d+\s+passed)?\s+in\b|\*\*\*.*\bError\s+\d+\b|\bnot recognized as (?:an internal or external command|the name of a cmdlet)|[✖✘✗]\s+\d+\s+problems?\b/i;
+const ASSISTANT_LANDED_RE = /(?:已(?:发布|部署|上线|合并|推送|提交|修复|实现|写入|生成|迁移|升级|恢复|通过|采用|确认|完成)|最终决定|决定采用|已采用|已合并|已修改|已接入|修复了|跑过了|跑通了|发布了|上线了|完成了|(?:发布|测试|回归|自测|检查)(?:成功|全部通过|全过)|全部通过|全绿)/;
+const RETRACTION_VERB = '(?:撤销|撤回|取消|废弃|不再使用|不再采用|停用|取代|替换|retract|revoke)';
 // Explicit result phrasing only. Bare "通过" is often "through/by", and bare
 // "修复" can be a plan ("需要修复"), so neither is evidence that work landed.
 const DONE_RESULT_RE = /(已完成|完成了|做完了|搞定了|改好了|修好了|写好了|跑通了|跑过了|改掉了|修掉了|加上了|补上了|装好了|建好了|保存好了|生成好了|安装好了|部署好了|清理好了|发布好了|发布成功|发布完成|已发布|已上线|上线了|已修复|修复了|修复完成|修复成功|已解决|解决了|解决完成|已提交|已推送|推送成功|已合并|合并成功|已上传|上传成功|已部署|已恢复|已删除|删除了|删掉了|已清理|清理完成|已实现|实现了|已写入|写入成功|已生成|已验证|验证通过|测试通过|回归通过|检查通过|通过(?:全部|所有)?(?:测试|回归|验收|检查)|全部通过|全部过了|全绿|全过|搞绿|已通过|已更新|更新好了|已安装|安装了|已创建|创建成功|已收藏|已记录|已压缩|已保存|已重启|重启成功|已启动|启动成功|completed successfully|successfully (?:completed|finished|fixed|resolved|implemented|deployed|published|uploaded|merged|verified)|(?:^|[.;]\s*)(?:completed|finished|fixed|resolved|implemented|deployed|published|uploaded|merged|verified|green|succeeded)\b)/i;
@@ -47,7 +56,7 @@ const DURABLE_DONE_RE = /(发布|上线|推送|提交|合并|上传|部署|修�
 // plan, question, unmet condition or failure. These guards deliberately trade
 // recall for precision: a missed completion stays reachable through decisions,
 // artifacts and tide_recall; a false "done" could make the agent skip real work.
-const NOT_DONE_RE = /(尚未|还没|还未|没有完成|未完成|未能|没能|没做完|没完成|未通过|不通过|没通过|尚未做|还没做|未做|没做|无法|不能|不要|先记|以后再|待办|待处理|待确认|待定|等待|等到|监听|等[^，。；\n]{0,24}(?:再|后|时|完成|修好|通过|发布)|准备|计划|打算|将会|将要|预计|希望|建议|可以|需要|还需|仍需|下一步|接下来|后续|继续|正在|目前正|即将|马上|遗留|但是|不过|然而|可是|区分|判断|如果|若|一旦|是否|失败|不成功|未成功|后(?:我|我们)?(?:会|将|要|再)|\bfailed\b|\bfailure\b|\bexception\b|\btimed? ?out\b|超时|TODO|FIXME|pending|not yet|not done|unfinished|still need|need to|should|must|remember to|don't|do not|before|after|if |whether|(?:^|[，,；;]\s*)(?:我们?|大家)?(?:将|会|要|打算|计划|准备|希望|预计|应该?|必须|需要|不要|别|可以|请|确保|务必|记得|注意|稍后|明天|改天|回头|晚点|待会儿|等会儿|之后)|\b(?:will|shall|please|ensure)\b)/i;
+const NOT_DONE_RE = /(尚未|还没|还未|没有完成|未完成|未能|没能|没做完|没完成|未通过|不通过|没通过|尚未做|还没做|未做|没做|无法|不能|不要|先记|以后再|待办|待处理|待确认|待定|等待|等到|监听|等[^，。；\n]{0,24}(?:再|后|时|完成|修好|通过|发布)|准备|计划|打算|将会|将要|预计|希望|建议|可以|需要|还需|仍需|下一步|接下来|后续|继续|正在|目前正|即将|马上|遗留|但是|但(?:还|仍|尚)|不过|然而|可是|区分|判断|如果|若|一旦|是否|失败|不成功|未成功|后(?:我|我们)?(?:会|将|要|再)|\bfailed\b|\bfailure\b|\bexception\b|\btimed? ?out\b|超时|TODO|FIXME|pending|not yet|not done|unfinished|still need|need to|should|must|remember to|don't|do not|before|after|if |whether|(?:^|[，,；;]\s*)(?:我们?|大家)?(?:将|会|要|打算|计划|准备|希望|预计|应该?|必须|需要|不要|别|可以|请|确保|务必|记得|注意|稍后|明天|改天|回头|晚点|待会儿|等会儿|之后)|\b(?:will|shall|please|ensure)\b)/i;
 const QUESTION_DONE_RE = /[?？]\s*$|(?:吗|么|嘛)\s*[。.!！]?\s*$|^(?:是否|有没有|能否|怎么|如何|为什么|为何|check\b|verify\b|ensure\b)/i;
 const REMAINING_RE = /^(?:下一步|接下来|后续|剩余|只剩|还剩|尚需|还需|仍需|待(?:办|处理|确认|补|发布|完成|验证))/;
 // Tool output evidence is intentionally narrower than assistant prose: a
@@ -64,11 +73,71 @@ const SOURCE_TRUST = Object.freeze({ tool: 5, todo: 4, 'user-constraint': 4, use
 /** Source listings, grep hits and code excerpts are not execution evidence.
  * Reject line-number prefixes, code syntax and embedded template expressions. */
 function isCodeLikeToolLine(line) {
-  const s = cleanInline(line);
+  const s = cleanInline(line).replace(/^(?:[-+]\s*|\d+\s*[:|]\s*|(?:[•✔✓-]\s+))/, '');
   if (!s) return false;
+  if (/(?:^|:)\s*(?:fatal )?error(?:\b|\[)|:\s*undefined:/.test(s)) return false;
   if (/^(?:Line\s+\d+\s*:|(?:\S+\.(?:mjs|cjs|jsx?|tsx?|json|md|txt|py|log)):\d+:|(?:\S+:\s*)?\d+\s*[:|]|(?:[•✔✓-]\s*)?\d+\s*[:|])/i.test(s)) return true;
-  if (/(?:console\.(?:log|error|warn)|assert\.|\$\{|=>|｀|<\/?[a-z][^>]*>)/i.test(s)) return true;
-  return /^(?:\/\/|#\s*[A-Za-z]|import\s|export\s|const\s|let\s|var\s|function\s|class\s)/.test(s);
+  if (/(?:console\.(?:log|error|warn)|assert\.|\$\{|=>|｀|<\/?[a-z][^>]{0,240}>)/i.test(s)) return true;
+  return /^(?:\/\/|#\s*[A-Za-z]|import\s|export\s|const\s|let\s|var\s|function\s|class\s|return\s*[{(\[]|throw\s+new\b|if\s*\(|for\s*\(|while\s*\(|switch\s*\(|case\s|await\s|require\s*\(|module\.exports|\}\s*else\b)/.test(s);
+}
+
+/** Strict execution-failure evidence for shell output and reload sanitizing. */
+function isErrorEvidenceLine(line) {
+  const s = cleanInline(line);
+  if (s.length < 8) return false;
+  if (/^(?:The error code\b|Fix\b|[✓✔]\s*|PASS\b)|(?:example in docs|README|docs:|git log:)/i.test(s)) return false;
+  if (isCodeLikeToolLine(s) && !ERROR_EVIDENCE_ANY_RE.test(s) && !ERROR_EVIDENCE_RE.test(s)) return false;
+  if (ZERO_ERRORS_RE.test(s)) return false;
+  if (/(?:timedOut|error|failed|failure)\s*:\s*false\b/i.test(s)) return false;
+  if (/^\s*[{"\[].*"(?:timedOut|error|failed)"\s*:/.test(s)) return false;
+  return ERROR_EVIDENCE_RE.test(s) || ERROR_EVIDENCE_ANY_RE.test(s) || /^(?:错误|失败|异常|超时)[：:]/.test(s);
+}
+
+/** Structured failure envelope emitted by execution tools. Only consulted for
+ * execution tools (or results whose call->tool mapping is unavailable). */
+function execJsonError(line) {
+  const t = cleanInline(line).trim();
+  if (!t.startsWith('{') || !t.endsWith('}')) return '';
+  let obj;
+  try { obj = JSON.parse(t); } catch { return ''; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return '';
+  if (obj.timedOut === true) return 'timedOut=true';
+  if (obj.error === true) return 'error=true';
+  if (typeof obj.error === 'string' && obj.error.trim()) return `error: ${obj.error.trim()}`;
+  if (obj.error && typeof obj.error === 'object' && typeof obj.error.message === 'string' && obj.error.message.trim()) return `error: ${obj.error.message.trim()}`;
+  if (obj.failed === true) return 'failed=true';
+  for (const key of ['exitCode', 'exit_code']) {
+    if (Number.isInteger(obj[key]) && obj[key] !== 0) return `${key}=${obj[key]}`;
+  }
+  return '';
+}
+
+/** Assistant/checkpoint process narration (audit snapshots, proposed fixes,
+ * status self-reports) is useful for recall but is not a durable decision or
+ * verified completion. Landed outcomes and explicit decisions bypass this. */
+export function assistantProcessNote(text) {
+  const s = cleanInline(text).replace(/[*_`]/g, '').replace(/^(?:[#>\-\s]+|\d+[.)、]\s*)/, '');
+  if (!s) return false;
+  const veto = /(?:暂不|不放行|还有\s*\d+\s*个|仍有|未修|未改|只读复现)/.test(s);
+  const remaining = /(?:但(?:还|仍|尚)|还(?:有|剩|未|需)|仍有|尚未|未修|未改)/.test(s);
+  const statusSubject = /(?:自测|测试|检查|回归|发布|状态|进度|结论|复审|审计|重跑结果|复测结果)/.test(s);
+  if (/^最新(?:自测|测试|回归|检查)/.test(s) && /(?:项|个|%|全过|通过|失败)/.test(s)) return true;
+  if ((veto || (remaining && statusSubject))
+    && /^(?:当前|目前|本轮|本次|现在|最新(?:自测|测试|回归|检查)|结论|复审|初步结论|复验|审计|重跑结果|复测结果|状态|进度)/.test(s)) return true;
+  if (/(?:建议|可以|可|暂不|不)放行|没有剩余\s*P[0-2]|未发现\s*P[0-2]/.test(s) && !ASSISTANT_LANDED_RE.test(s)) return true;
+  if (ASSISTANT_LANDED_RE.test(s)) return false;
+  if (/^(?:当前|目前|本轮|本次|现在|最新(?:自测|测试|回归|检查))[^。\n]{0,80}(?:自测|测试|检查|状态|进度)/.test(s)
+    && /(?:全过|通过|失败|还有|剩余|P[0-2]\b)/.test(s)) return true;
+  if (/^(?:(?:本轮|本次)?(?:重跑结果|复测结果)|结论|复审结论|初步结论|复验结论|审计结论|状态|进度)[：:]/.test(s)
+    && /(?:可?放行|暂不|P[0-2]\b|本轮|自测|未改|只读复现|结论)/.test(s)) return true;
+  if (/^(?:修法|修复方案|建议)[：:]/.test(s)
+    && /(?:可以|应|需要|不要|改用|改为|建议|分桶|直接)/.test(s)) return true;
+  if (/^(?:我会|我先|我再|接下来|下一步|最终会|我又发现|再按|先跑|先看|需要补|需要改|需拆|可增加|复现[：:]|实测[^。]{0,30}(?:轮后|复现|挤掉)|现在(?:重点|先|跑|看))/.test(s)) return true;
+  if (/^(?:现在|目前).*(?:验证|复现|核对|检查|测试|审计|整理|看)/.test(s)
+    && !ASSISTANT_LANDED_RE.test(s)) return true;
+  if (/^(?:Conclusion|Status|Proposal|Next step|Review)\b[:：]?/i.test(s)
+    && /(?:P[0-2]\b|self[- ]?test|not yet|still|propos|would|should|need to|release verdict)/i.test(s)) return true;
+  return false;
 }
 
 function isToolVerificationLine(line) {
@@ -104,6 +173,37 @@ function stableKeyHash(text) {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
+/** Redact URL basic-auth userinfo without unbounded regex backtracking.
+ * Scans one authority at a time; a nested scheme marker or delimiter abandons
+ * the candidate early, so dense URL lists stay linear. */
+function redactUrlBasicAuth(text, redacted) {
+  const re = /[a-z][a-z0-9+.-]{0,31}:\/\//gi;
+  let out = '';
+  let last = 0;
+  let match;
+  const stop = /[\s"'`<>()\[\]{},;]/;
+  while ((match = re.exec(text)) !== null) {
+    const authorityStart = re.lastIndex;
+    const limit = Math.min(text.length, authorityStart + 8192);
+    let colon = -1;
+    let at = -1;
+    for (let i = authorityStart; i < limit; i += 1) {
+      const ch = text[i];
+      if (text.startsWith('://', i) || stop.test(ch)) break;
+      if (ch === ':' && colon < 0) { colon = i; continue; }
+      if (ch === '@') {
+        if (colon >= 0 && i > colon + 1) at = i;
+        break;
+      }
+    }
+    if (at < 0) continue;
+    out += `${text.slice(last, colon + 1)}${redacted}@`;
+    last = at + 1;
+    re.lastIndex = last;
+  }
+  return last === 0 ? text : `${out}${text.slice(last)}`;
+}
+
 /** Redact common credential shapes before a derived copy is stored or shown.
  * Raw evidence remains reachable only through the original session log. */
 export function redactMemorySecrets(text) {
@@ -116,6 +216,7 @@ export function redactMemorySecrets(text) {
   s = s.replace(/(?:sk|rk|pk)[-_](?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}\b/gi, redacted);
   s = s.replace(/(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_-]{6,}\b/g, redacted);
   s = s.replace(/xox[a-z]-[A-Za-z0-9-]{8,}\b/g, redacted);
+  s = s.replace(/xapp-[A-Za-z0-9-]{8,}\b/g, redacted);
   s = s.replace(/npm_[A-Za-z0-9]{16,}\b/g, redacted);
   s = s.replace(/(?:hf|glpat|dop_v1|pypi)[_-][A-Za-z0-9_-]{12,}\b/gi, redacted);
   s = s.replace(/AIza[0-9A-Za-z_-]{20,}\b/g, redacted);
@@ -128,13 +229,9 @@ export function redactMemorySecrets(text) {
   // Quoted values may contain spaces. Handle them before the unquoted pass.
   s = s.replace(/((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|id[_ -]?token|auth(?:orization)?|client[_ -]?secret|secret|password|passwd|pwd|private[_ -]?key|cookie|session(?:id)?|csrf(?:token)?|xsrf(?:token)?|jwt|token)\s*["']?\s*[:=]\s*["'])(?!\[已脱敏\]|(?:Bearer|Basic)\s+\[已脱敏\])[^"'\r\n]{4,}(["'])/gi, `$1${redacted}$2`);
   s = s.replace(/((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|id[_ -]?token|auth(?:orization)?|client[_ -]?secret|secret|password|passwd|pwd|private[_ -]?key|cookie|session(?:id)?|csrf(?:token)?|xsrf(?:token)?|jwt|token)\s*["']?\s*[:=]\s*["']?)(?!\[已脱敏\]|(?:Bearer|Basic)\s+\[已脱敏\])[^\s"',;]{4,}/gi, `$1${redacted}`);
-  // Scheme length is bounded. Without the bound, searching a long token with
-  // no "://" backtracks from every letter and is quadratic in the input size.
-  // Userinfo may have an empty username and may contain '/' before '@'.
-  // A preceding delimiter/lookbehind keeps nested scheme-like substrings in a
-  // dense run ("http://xhttp://x...") from each starting a quadratic retry.
-  // The password part may include '/' and still has no fixed upper bound.
-  s = s.replace(/(?<![a-z0-9+./-])([a-z][a-z0-9+.-]{0,31}:\/\/[^:\/\s@]*:)([^@\s]+)(@)/gi, `$1${redacted}$3`);
+  // URL userinfo may have an empty username and may contain '/' before '@'.
+  // The manual scanner keeps nested/dense schemes and long URL lists linear.
+  s = redactUrlBasicAuth(s, redacted);
   return s;
 }
 
@@ -219,7 +316,7 @@ function statements(text) {
     // A model summary can quote a single Tide card line without the header
     // or footer. Drop the whole bullet (including any semicolon tail) before
     // splitting, so provenance/disclaimer fragments cannot become new atoms.
-    if (/^\[(?:seq\s+\d+(?:\s*·[^\]]*)?|已关闭\s*·|相对此前已显示状态\]|(?:待办|进行中|已完成|待核对))/.test(line)) continue;
+    if (/^\[(?:seq\s+\d+(?:\s*·[^\]]*)?\]|已关闭\s*·|已取代\s*·|已撤回\s*·|已重跑更新\s*·|相对此前已显示状态\]|(?:待办|进行中|已完成)\s*·\s*seq\s+\d+\]|待核对[^\]]*\])/.test(line)) continue;
     // Chinese sentence punctuation is a strong boundary. English full stops
     // are split only before whitespace + an uppercase/digit/backtick token, so
     // versions such as v0.5.0 and paths stay intact.
@@ -367,7 +464,7 @@ function checkpointBody(text) {
   return stripTideDerivedBlocks(raw.trim());
 }
 
-const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|本次增量关闭的旧线索)（/;
+const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|助手过程笔记|已过时\/已取代线索|本次增量(?:更新\/关闭|关闭)的旧线索)（/;
 
 /** Remove Tide's own generated digest/card blocks before a checkpoint is
  * folded again. Without this round-trip guard, titles, provenance prefixes
@@ -406,8 +503,8 @@ function isDerivedMemoryLine(statement) {
   const s = cleanInline(statement);
   if (!s) return false;
   if (/^\[seq\s+\d+(?:\s*·[^\]]*)?\]/.test(s)) return true;
-  if (/^\[(?:已关闭\s*·|相对此前已显示状态\])/.test(s)) return true;
-  if (/^\[(?:待办|进行中|已完成|待核对)/.test(s)) return true;
+  if (/^\[(?:已关闭\s*·|已取代\s*·|已撤回\s*·|已重跑更新\s*·|相对此前已显示状态\])/.test(s)) return true;
+  if (/^\[(?:(?:待办|进行中|已完成)\s*·\s*seq\s+\d+|待核对[^\]]*)\]/.test(s)) return true;
   if (/^(?:此前可见锚点（|若那些旧卡已被折叠，|可能已被后续操作更新或推翻，冲突时以较新消息|需要旧原文、准确细节或遗漏内容时，|需要完整背景、旧原文或准确细节时，|见完成进展与原始日志。?)/.test(s)) return true;
   if (/^【潮汐记忆锚点/.test(s) || s.startsWith(TIDE_DIGEST_HEADER)) return true;
   if (MEMORY_SECTION_TITLE_RE.test(s)) return true;
@@ -418,6 +515,7 @@ export function emptyMemoryLedger(sessionId = '') {
   return {
     version: MEMORY_VERSION, sessionId, updatedAt: 0, folds: 0, events: 0,
     instructions: [], decisions: [], completed: [], openLoops: [], closedLoops: [], artifacts: [], commands: [], errors: [],
+    assistantNotes: [], supersededClaims: [], versionWinners: {},
     resolvedLoops: 0,
     todos: null, todoSeq: 0, toolCounts: {}, checkpointCount: 0,
     maxSeq: 0, handoffMarks: {},
@@ -434,7 +532,7 @@ export function emptyMemoryLedger(sessionId = '') {
 export function extractMemoryAnchors(session, seqs) {
   const batch = {
     events: 0, counts: { users: 0, assistants: 0, tools: 0, checkpoints: 0, synthetic: 0, others: 0, toolCalls: 0 },
-    toolCounts: {}, instructions: [], decisions: [], completed: [], openLoops: [], closedLoops: [], artifacts: [], commands: [], errors: [], todos: null,
+    toolCounts: {}, instructions: [], decisions: [], completed: [], openLoops: [], closedLoops: [], artifacts: [], commands: [], errors: [], assistantNotes: [], todos: null,
     maxSeq: 0,
   };
   const seenStatement = new Set();
@@ -455,6 +553,14 @@ export function extractMemoryAnchors(session, seqs) {
         // its explicit result/open-work statements before it is rolled again.
         for (const statement of statements(checkpointBody(text))) {
           if (isDerivedMemoryLine(statement)) continue;
+          if (assistantProcessNote(statement) && !OPEN_RE.test(statement) && !REMAINING_RE.test(statement)) {
+            const noteKey = `cp:note:${statement.toLowerCase()}`;
+            if (!seenStatement.has(noteKey)) {
+              seenStatement.add(noteKey);
+              batch.assistantNotes.push({ seq, text: clipStored(statement, 520), weight: 1, source: 'checkpoint' });
+            }
+            continue;
+          }
           const parts = progressParts(statement);
           const doneScore = parts.doneText ? completionScore(parts.doneText) : 0;
           if (doneScore > 0) {
@@ -483,18 +589,22 @@ export function extractMemoryAnchors(session, seqs) {
         if (text) {
           let weight = 1;
           if (USER_CONSTRAINT_RE.test(text)) weight += 2;
-          batch.instructions.push({ seq, text: clipStored(text, 1200), weight, at: ev.time ?? null });
           // Long briefs may hide the one hard constraint in the middle, which
           // a head/tail clip would lose. Promote each explicit constraint
           // sentence separately, with the same original seq for verification.
+          const promoted = [];
           if (text.length > 600) {
-            let promoted = 0;
             for (const statement of statements(text)) {
-              if (promoted >= 8) break;
+              if (promoted.length >= 8) break;
               if (!USER_CONSTRAINT_RE.test(statement)) continue;
-              batch.instructions.push({ seq, text: clipStored(statement, 520), weight: 4, source: 'user-constraint', at: ev.time ?? null });
-              promoted += 1;
+              promoted.push({ seq, text: clipStored(statement, 800), weight: 4, source: 'user-constraint', at: ev.time ?? null });
             }
+          }
+          const brief = promoted.length > 0;
+          if (brief) weight = 1;
+          batch.instructions.push({ seq, text: clipStored(text, 1200), weight, source: 'user', ...(brief ? { brief: true } : {}), at: ev.time ?? null });
+          for (const item of promoted) {
+              batch.instructions.push(item);
           }
         }
       } else batch.counts.synthetic += 1;
@@ -514,6 +624,15 @@ export function extractMemoryAnchors(session, seqs) {
       for (const statement of statements(stripTideDerivedBlocks(plainMessageText(message)))) {
         if (added >= 10) break;
         if (isDerivedMemoryLine(statement)) continue;
+        if (assistantProcessNote(statement) && !OPEN_RE.test(statement) && !REMAINING_RE.test(statement)) {
+          const noteKey = `a:note:${statement.toLowerCase()}`;
+          if (!seenStatement.has(noteKey)) {
+            seenStatement.add(noteKey);
+            batch.assistantNotes.push({ seq, text: clipStored(statement, 520), weight: 1, source: 'assistant' });
+            added += 1;
+          }
+          continue;
+        }
         const parts = progressParts(statement);
         const doneScore = parts.doneText ? completionScore(parts.doneText) : 0;
         if (doneScore > 0) {
@@ -533,7 +652,11 @@ export function extractMemoryAnchors(session, seqs) {
           }
           continue;
         }
-        const score = keywordScore(statement);
+        let score = keywordScore(statement);
+        // A replacement clause ("改用 B") is meaningful even without the
+        // usual decision verb: it supplies the successor for an explicit
+        // retraction and must travel with that retraction message.
+        if (score <= 0 && replacementKey(statement)) score = 1;
         if (score <= 0) continue;
         const key = `a:${statement.toLowerCase()}`;
         if (seenStatement.has(key)) continue;
@@ -547,33 +670,72 @@ export function extractMemoryAnchors(session, seqs) {
       batch.counts.tools += 1;
       const message = eventMessage(ev);
       const flat = flattenText(message?.content, 24_000);
-      const callId = message?.callId ?? message?.toolCallId ?? ev.data?.callId ?? ev.data?.toolCallId;
+      const contentBlocks = Array.isArray(message?.content) ? message.content : [];
+      const blockCall = contentBlocks.find(block => block && (block.callId || block.toolCallId));
+      const callId = message?.callId ?? message?.toolCallId ?? message?.source?.callId ?? ev.data?.callId ?? ev.data?.toolCallId
+        ?? (blockCall ? (blockCall.callId ?? blockCall.toolCallId) : undefined);
       const resultTool = callId !== undefined && callId !== null ? (toolNamesByCallId.get(String(callId)) ?? '') : '';
       // Recalling earlier errors must not create a new error atom from the
       // recall output itself. Otherwise every later fold nests a copy of the
       // recalled excerpt with another provenance prefix.
       if (resultTool === RECALL_TOOL_NAME || /^潮汐原文召回[:：]/.test(flat.text.trimStart())) continue;
-      // Only shell/execution tools can yield command verification evidence.
-      // A read/grep/apply_patch result merely quotes source/docs and must not
-      // turn an "已发布" mention into proof that work landed.
-      const canCaptureSuccess = /(?:bash|shell|exec|command|terminal)/i.test(resultTool);
+      // Only shell/execution tools can yield command error/completion
+      // evidence from arbitrary output text. Other tools (read/grep/web/
+      // wait_agent, etc.) record one error only when the host explicitly marks
+      // the tool result as an error; their prose/source excerpts never become
+      // failure or success atoms merely by containing those words.
+      const isExec = /(?:bash|shell|exec|command|terminal|pwsh|powershell|cmd|run\b)/i.test(resultTool);
+      const unknownTool = !resultTool;
+      const explicitError = message?.isError === true || ev.data?.isError === true
+        || contentBlocks.some(block => block && block.isError === true);
+      if (!isExec) {
+        if (explicitError) {
+          const firstLine = flat.text.split(/\r?\n/).map(cleanInline).find(line => line.length >= 8) || `${resultTool || 'tool'} failed`;
+          batch.errors.push({ seq, text: clipStored(firstLine, 260), weight: 2, verified: true });
+          continue;
+        }
+        // A result whose call->tool mapping was lost across folds is scanned
+        // for strict error lines only; known read/grep/web tools are skipped.
+        if (!unknownTool) continue;
+      }
+      if (explicitError && !flat.text.trim()) {
+        batch.errors.push({ seq, text: `${resultTool || 'tool'} exited with an error`, weight: 2, verified: true });
+        continue;
+      }
+      const canCaptureSuccess = isExec && !explicitError;
       let capturedErrors = 0;
       let capturedSuccesses = 0;
       for (const rawLine of flat.text.split(/\r?\n/)) {
         const line = cleanInline(rawLine);
         if (line.length < 8) continue;
-        if (isCodeLikeToolLine(line)) continue;
-        if (!ZERO_ERRORS_RE.test(line) && ERROR_RE.test(line)) {
+        const candidate = line.replace(/^[-*+]\s+/, '');
+        if (isDerivedMemoryLine(candidate)) continue;
+        if (isCodeLikeToolLine(line) && !isErrorEvidenceLine(line)) continue;
+        const structuredError = isExec ? execJsonError(line) : '';
+        if (structuredError) {
           if (capturedErrors < 3) {
-            batch.errors.push({ seq, text: clipStored(line, 260), weight: 2 });
+            batch.errors.push({ seq, text: clipStored(line, 260), weight: 2, verified: true });
             capturedErrors += 1;
           }
           continue;
         }
-        if (canCaptureSuccess && capturedSuccesses < 5 && isToolVerificationLine(line)) {
+        if ((isExec || unknownTool) && isErrorEvidenceLine(line)) {
+          if (capturedErrors < 3) {
+            batch.errors.push({ seq, text: clipStored(line, 260), weight: 2, verified: true });
+            capturedErrors += 1;
+          }
+          continue;
+        }
+        const ledgerDumpLine = /^\d+(?:\s+\d+)?\s+(?:tool|assistant|user)\s+/.test(candidate);
+        if (canCaptureSuccess && capturedSuccesses < 5 && !ledgerDumpLine && isToolVerificationLine(line)
+          && toolVersionClaims(line).length <= 1) {
           batch.completed.push({ seq, text: clipStored(line, 280), weight: 7, source: 'tool', verified: true });
           capturedSuccesses += 1;
         }
+      }
+      if (explicitError && capturedErrors === 0) {
+        const firstLine = flat.text.split(/\r?\n/).map(cleanInline).find(line => line.length >= 8) || `${resultTool} exited with an error`;
+        batch.errors.push({ seq, text: clipStored(firstLine, 260), weight: 2, verified: true });
       }
     } else batch.counts.others += 1;
   }
@@ -604,6 +766,428 @@ function taskKey(text) {
     .replace(/\s*(?:已经?完成|已完成|完成了?|搞定了?|做完了?|已验证)$/u, '')
     .replace(/\s+/g, '')
     .trim();
+}
+
+function latestDirectSeq(item) {
+  return Math.max(Number(item?.lastDirectSeq) || 0, Number(item?.seq) || 0);
+}
+
+function completedRenderKey(item) {
+  return `completed:${item?.source || ''}:${Number(item?.lastDirectSeq ?? item?.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+}
+
+function instructionRenderKey(item) {
+  return `instruction:${item?.source || ''}:${Number(item?.lastDirectSeq ?? item?.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+}
+
+function decisionRenderKey(item) {
+  return `decision:${item?.source || ''}:${Number(item?.lastDirectSeq ?? item?.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+}
+
+const SEMVER_TEXT = '\\d+(?:\\.\\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?';
+
+function parseVersion(version) {
+  const noBuild = finiteText(version).split('+')[0];
+  const dash = noBuild.indexOf('-');
+  const core = dash >= 0 ? noBuild.slice(0, dash) : noBuild;
+  const pre = dash >= 0 ? noBuild.slice(dash + 1) : '';
+  return { core: core.split('.').map(part => Number(part) || 0), pre: pre ? pre.split('.') : [] };
+}
+
+/** Full semver precedence: numeric core, prerelease identifiers
+ * (rc.2 < rc.10 < final), build metadata ignored. */
+function compareVersions(a, b) {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  const n = Math.max(x.core.length, y.core.length);
+  for (let i = 0; i < n; i += 1) {
+    const d = (x.core[i] || 0) - (y.core[i] || 0);
+    if (d !== 0) return d;
+  }
+  if (x.pre.length === 0 && y.pre.length > 0) return 1;
+  if (x.pre.length > 0 && y.pre.length === 0) return -1;
+  const m = Math.max(x.pre.length, y.pre.length);
+  for (let i = 0; i < m; i += 1) {
+    if (i >= x.pre.length) return -1;
+    if (i >= y.pre.length) return 1;
+    const p = x.pre[i];
+    const q = y.pre[i];
+    const pn = /^\d+$/.test(p);
+    const qn = /^\d+$/.test(q);
+    if (pn && qn) {
+      const d = Number(p) - Number(q);
+      if (d !== 0) return d < 0 ? -1 : 1;
+    } else if (pn !== qn) return pn ? -1 : 1;
+    else if (p !== q) return p < q ? -1 : 1;
+  }
+  return 0;
+}
+
+/** All versioned success claims on a line. Only structured, identifiable
+ * families participate; a bare `*_OK vN` without plugin prefix or id is not
+ * comparable across unrelated tasks. */
+function toolVersionClaims(text) {
+  const s = cleanInline(text);
+  if (!s) return [];
+  const out = [];
+  const seen = new Set();
+  const add = (family, version) => {
+    const key = `${family}\u0000${version}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ family, version });
+  };
+  const selftest = new RegExp(`\\b([A-Z][A-Z0-9_]*_(?:SELFTEST_)?OK)\\b[^\\n]{0,180}?(?:\\bversion=|\\bv=)(${SEMVER_TEXT})\\b`, 'g');
+  for (const match of s.matchAll(selftest)) {
+    const marker = match[1];
+    const id = s.match(/\bid=([^\s]+)/);
+    if (!(marker.startsWith('TIDE_') || marker.endsWith('_SELFTEST_OK') || id)) continue;
+    add(`selftest:${marker}${id ? `:${id[1]}` : ''}`, match[2]);
+  }
+  const published = new RegExp(`\\bPublished package\\s+([@A-Za-z0-9._/-]+?)@(${SEMVER_TEXT})\\b`, 'gi');
+  for (const match of s.matchAll(published)) add(`publish:${match[1].toLowerCase()}`, match[2]);
+  return out;
+}
+
+function toolVersionClaim(item) {
+  if (!item || item.source !== 'tool' || typeof item.text !== 'string') return null;
+  const claims = toolVersionClaims(item.text);
+  return claims.length === 1 ? claims[0] : null;
+}
+
+function knownVersionWinners(history, existingWinners) {
+  const known = new Map();
+  if (existingWinners && typeof existingWinners === 'object' && !Array.isArray(existingWinners)) {
+    for (const [family, raw] of Object.entries(existingWinners)) {
+      if (!family || family.length > 180 || !raw || typeof raw !== 'object' || typeof raw.version !== 'string') continue;
+      if (!new RegExp(`^${SEMVER_TEXT}$`).test(raw.version)) continue;
+      known.set(family, { version: raw.version, seq: Number(raw.seq) || 0, text: clipStored(raw.text || '', 280), source: 'tool', pseudo: true });
+    }
+  }
+  for (const entry of Array.isArray(history) ? history : []) {
+    if (!entry || entry.kind !== 'completed' || entry.reason !== 'version-superseded' || !entry.family || !entry.supersededByVersion) continue;
+    if (!new RegExp(`^${SEMVER_TEXT}$`).test(entry.supersededByVersion)) continue;
+    const current = known.get(entry.family);
+    if (!current || compareVersions(entry.supersededByVersion, current.version) > 0
+      || (compareVersions(entry.supersededByVersion, current.version) === 0 && Number(entry.supersededBySeq) > Number(current.seq))) {
+      known.set(entry.family, {
+        version: entry.supersededByVersion,
+        seq: Number(entry.supersededBySeq) || 0,
+        text: entry.supersededText || '',
+        source: 'tool',
+        pseudo: true,
+      });
+    }
+  }
+  return known;
+}
+
+function cleanVersionWinners(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const rows = [];
+  for (const [family, item] of Object.entries(raw)) {
+    if (!family || family.length > 180 || !item || typeof item !== 'object' || typeof item.version !== 'string') continue;
+    if (!new RegExp(`^${SEMVER_TEXT}$`).test(item.version)) continue;
+    rows.push([family, { version: item.version, seq: Math.max(0, Math.floor(Number(item.seq) || 0)), text: clipStored(item.text || '', 280) }]);
+  }
+  rows.sort((a, b) => b[1].seq - a[1].seq);
+  return Object.fromEntries(rows.slice(0, LIMITS.versionWinners));
+}
+
+/** Hide older versioned verification/publish successes from active completed
+ * while retaining them in supersededClaims for delta notices and recall. */
+function applyVersionSupersession(items, existingHistory = [], meta = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const known = knownVersionWinners(existingHistory, meta.existingWinners);
+  const groups = new Map();
+  for (const item of list) {
+    const claim = toolVersionClaim(item);
+    if (!claim) continue;
+    const group = groups.get(claim.family) || [];
+    group.push({ kind: 'active', item, claim });
+    groups.set(claim.family, group);
+  }
+  for (const [family, winner] of known) {
+    groups.set(family, [...(groups.get(family) || []), { kind: 'known', item: winner, claim: { family, version: winner.version } }]);
+  }
+  const loserKeys = new Map();
+  const winners = new Map(known);
+  for (const [family, group] of groups) {
+    if (group.length <= 1) {
+      const only = group[0];
+      if (only?.kind === 'active') winners.set(family, { version: only.claim.version, seq: latestDirectSeq(only.item), text: clipStored(only.item.text, 280), source: 'tool', pseudo: true });
+      continue;
+    }
+    group.sort((a, b) => compareVersions(b.claim.version, a.claim.version)
+      || latestDirectSeq(b.item) - latestDirectSeq(a.item));
+    const winner = group[0];
+    if (winner.kind === 'active') {
+      winners.set(family, { version: winner.claim.version, seq: latestDirectSeq(winner.item), text: clipStored(winner.item.text, 280), source: 'tool', pseudo: true });
+    }
+    for (const candidate of group.slice(1)) {
+      if (candidate.kind !== 'active') continue;
+      loserKeys.set(candidate.item, { family, winner });
+    }
+  }
+  const active = [];
+  const added = [];
+  const at = Number.isFinite(meta.at) ? meta.at : 0;
+  for (const item of list) {
+    const loser = loserKeys.get(item);
+    if (!loser) { active.push(item); continue; }
+    const winner = loser.winner;
+    added.push({
+      kind: 'completed',
+      reason: 'version-superseded',
+      family: loser.family,
+      text: clipStored(item.text, 280),
+      seq: Number(item.seq) || 0,
+      firstSeq: Number(item.firstSeq ?? item.seq) || 0,
+      lastSeq: Number(item.lastSeq ?? item.seq) || 0,
+      lastDirectSeq: latestDirectSeq(item),
+      source: 'tool',
+      weight: Number(item.weight) || 0,
+      verified: true,
+      oldKey: completedRenderKey(item),
+      supersededVersion: toolVersionClaim(item)?.version || '',
+      supersededBySeq: latestDirectSeq(winner.item),
+      supersededByVersion: winner.claim.version,
+      supersededText: clipStored(winner.item.text, 280),
+      supersededAt: at,
+    });
+  }
+  return {
+    active,
+    history: mergeSupersededHistory(existingHistory, added, LIMITS.supersededClaims),
+    winners: cleanVersionWinners(Object.fromEntries(winners)),
+  };
+}
+
+function mergeSupersededHistory(existing, incoming, limit = LIMITS.supersededClaims) {
+  const map = new Map();
+  let order = 0;
+  for (const raw of [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])]) {
+    if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string' || !raw.text.trim()) continue;
+    const kind = ['completed', 'instruction', 'decision'].includes(raw.kind) ? raw.kind : 'completed';
+    const reason = raw.reason === 'retracted' || raw.reason === 'reasserted' || raw.reason === 'version-superseded' ? raw.reason : 'retracted';
+    const entry = {
+      kind, reason,
+      text: clipStored(raw.text, 280),
+      seq: Number(raw.seq) || 0,
+      firstSeq: Number(raw.firstSeq ?? raw.seq) || 0,
+      lastSeq: Number(raw.lastSeq ?? raw.seq) || 0,
+      lastDirectSeq: Number(raw.lastDirectSeq ?? raw.seq) || 0,
+      source: clipStored(raw.source || 'unknown', 32),
+      weight: Number(raw.weight) || 0,
+      ...(typeof raw.oldKey === 'string' && raw.oldKey ? { oldKey: clipStored(raw.oldKey, 200) } : {}),
+      supersededBySeq: Number(raw.supersededBySeq) || 0,
+      ...(typeof raw.supersededByKey === 'string' && raw.supersededByKey ? { supersededByKey: clipStored(raw.supersededByKey, 80) } : {}),
+      ...(Array.isArray(raw.supersededByKeys) ? { supersededByKeys: [...new Set(raw.supersededByKeys.filter(key => typeof key === 'string' && key).map(key => clipStored(key, 80)))].slice(0, 16) } : {}),
+      ...(typeof raw.supersededText === 'string' && raw.supersededText ? { supersededText: clipStored(raw.supersededText, 280) } : {}),
+      ...(typeof raw.supersededVersion === 'string' && raw.supersededVersion ? { supersededVersion: clipStored(raw.supersededVersion, 64) } : {}),
+      ...(typeof raw.supersededByVersion === 'string' && raw.supersededByVersion ? { supersededByVersion: clipStored(raw.supersededByVersion, 64) } : {}),
+      ...(typeof raw.family === 'string' && raw.family ? { family: clipStored(raw.family, 160) } : {}),
+      ...(typeof raw.targetKey === 'string' && raw.targetKey ? { targetKey: clipStored(raw.targetKey, 80) } : {}),
+      ...(raw.reactivatedBySeq ? { reactivatedBySeq: Number(raw.reactivatedBySeq) || 0 } : {}),
+      ...(raw.supersededAt ? { supersededAt: Number(raw.supersededAt) || 0, _order: order } : {}),
+    };
+    order += 1;
+    const key = `${entry.kind}\u0000${entry.reason}\u0000${entry.oldKey || entry.family || stableKeyHash(entry.text)}\u0000${entry.supersededBySeq}`;
+    map.delete(key); map.set(key, entry);
+  }
+  return [...map.values()]
+    .sort((a, b) => (Number(a.supersededAt) || 0) - (Number(b.supersededAt) || 0)
+      || (Number(a.supersededBySeq) || 0) - (Number(b.supersededBySeq) || 0)
+      || (a._order ?? 0) - (b._order ?? 0))
+    .map(({ _order, ...entry }) => entry)
+    .slice(-limit);
+}
+
+function retractionKey(text) {
+  return atomKey({ text: cleanInline(text) })
+    // Preserve negative polarity: "不要保留" and "必须保留" are different rules.
+    .replace(/[“”"'「」『』]/g, '')
+    .replace(/^(?:必须|务必|一定要|始终|一律|默认|以后|今后|请|要)\s*/u, '')
+    .replace(/^(?:最终决定|决定|结论|已经?决定)[：:·\s-]*/u, '')
+    .replace(/^(?:使用|采用|选择|用)\s*/u, '')
+    .replace(/(?:的)?(?:要求|约束|指令|决定)$/u, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+function retractionKeyHash(text) {
+  return `t:${stableKeyHash(retractionKey(text))}`;
+}
+
+function atomKeyHash(item) {
+  return `a:${stableKeyHash(atomKey(item))}`;
+}
+
+/** Only a direct, present-tense withdrawal is actionable. Questions, wishes,
+ * hypotheticals, warnings and double negatives never retract a live rule. */
+function isDirectRetraction(text) {
+  const s = cleanInline(text).replace(/[*_`]/g, '').trim();
+  if (!s) return false;
+  if (/[?？]$/.test(s)) return false;
+  if (/(?:是否|要不要|能否|能不能|可不可以|怎么|如何|为什么|难道|吗[？?。!！]?$)/.test(s)) return false;
+  if (/(?:不要|不能|别|切勿|请勿|无需|不必|避免|反对|不建议|不可|不准|不许)(?:再)?(?:取消|撤销|撤回|废弃|停用|取代|替换)/.test(s)) return false;
+  if (/(?:不|没|未)(?:取消|撤销|撤回|废弃|停用)/.test(s)) return false;
+  if (/(?:如果|若|一旦|假设|假如|要是|万一|否则|除非|建议|考虑|打算|准备|计划|是否|要不要)/.test(s)) return false;
+  if (/(?:会|将)(?:导致|丢失|破坏|影响)|有风险|不妥/.test(s)) return false;
+  return true;
+}
+
+function retractionTargets(text) {
+  if (!isDirectRetraction(text)) return [];
+  const s = cleanInline(text).replace(/[*_`]/g, '');
+  const out = new Set();
+  const add = raw => {
+    const key = retractionKey(raw);
+    if (key.length >= 2) out.add(key);
+  };
+  const quoted = new RegExp(`${RETRACTION_VERB}(?:此前|之前|刚才|原先|原来)?(?:的|关于)?\\s*[“"'「『]([^”"'」』]{2,200})[”"'」』]`, 'gi');
+  for (const match of s.matchAll(quoted)) add(match[1]);
+  const suffix = new RegExp(`${RETRACTION_VERB}(?:此前|之前|刚才|原先|原来)?(?:的)?\\s*([^，。；;,\\n]{2,100}?)(?:的)?(?:要求|约束|指令|决定|结论)`, 'gi');
+  for (const match of s.matchAll(suffix)) add(match[1]);
+  const tail = new RegExp(`(?:不再使用|不再采用|停用|废弃|取消|撤回|撤销|不再要求)(?:此前|之前|刚才)?(?:的)?\\s*([^，。；;,\\n]{2,100}?)(?=[。；;，,\\n]|$)`, 'gi');
+  for (const match of s.matchAll(tail)) add(match[1]);
+  return [...out];
+}
+
+function replacementKey(text) {
+  const s = cleanInline(text).replace(/[*_`]/g, '');
+  let match = s.match(/(?:改用|改为|换成|替换为)\s*([^，。；;,\n]{2,80})/u);
+  if (!match) {
+    const tail = s.replace(/[“"「『][^”"」』]*[”"」』]/g, '');
+    match = tail.match(/(?:采用|使用)\s*([^，。；;,\n]{2,80})/u);
+  }
+  if (!match) return '';
+  return retractionKey(match[1]);
+}
+
+/** Apply only explicit, locatable retractions. Ambiguous "must switch to B"
+ * wording never guesses that A is obsolete; both remain for the model to see. */
+function applyExplicitRetractions(instructions, decisions, batch, existingHistory, meta = {}) {
+  const pools = [
+    { kind: 'instruction', list: [...instructions] },
+    { kind: 'decision', list: [...decisions] },
+  ];
+  const history = [...(Array.isArray(existingHistory) ? existingHistory : [])].map(entry => entry && typeof entry === 'object' ? { ...entry } : entry);
+  const at = Number.isFinite(meta.at) ? meta.at : 0;
+  // Authority check: user-authored instructions may retract a rule/decision.
+  // Assistant-authored decisions may retire only their own decision atoms
+  // after the direct-speech guard; they can never delete a user constraint.
+  // Checkpoint summaries are not direct authority and never participate.
+  const recent = [
+    ...(Array.isArray(batch?.instructions) ? batch.instructions : [])
+      .filter(item => item && typeof item.text === 'string' && (item.source === undefined || item.source === 'user' || item.source === 'user-constraint'))
+      .map(item => ({ ...item, _authority: 'user' })),
+    ...(Array.isArray(batch?.decisions) ? batch.decisions : [])
+      .filter(item => item && typeof item.text === 'string' && item.source === 'assistant')
+      .map(item => ({ ...item, _authority: 'assistant' })),
+  ]
+    .sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+  const renderKey = (kind, item) => kind === 'instruction' ? instructionRenderKey(item) : decisionRenderKey(item);
+  const retire = (kind, old, incoming, targetKey, reason, supersededByKeys = []) => {
+    const pool = pools.find(p => p.kind === kind);
+    const index = pool.list.indexOf(old);
+    if (index < 0) return null;
+    pool.list.splice(index, 1);
+    const entry = {
+      kind, reason,
+      text: old.text,
+      seq: Number(old.seq) || 0,
+      firstSeq: Number(old.firstSeq ?? old.seq) || 0,
+      lastSeq: Number(old.lastSeq ?? old.seq) || 0,
+      lastDirectSeq: latestDirectSeq(old),
+      source: old.source,
+      weight: Number(old.weight) || 0,
+      oldKey: renderKey(kind, old),
+      supersededBySeq: Number(incoming.seq) || 0,
+      supersededByKey: atomKeyHash(incoming),
+      ...(supersededByKeys.length ? { supersededByKeys: [...new Set(supersededByKeys)] } : {}),
+      targetKey,
+      supersededAt: at,
+    };
+    history.push(entry);
+    return entry;
+  };
+  const groups = new Map();
+  for (const item of recent) {
+    const seq = Number(item.seq) || 0;
+    const group = groups.get(seq) || [];
+    group.push(item);
+    groups.set(seq, group);
+  }
+  const maskRetractedInBase = (old, seq) => {
+    if (!old) return;
+    const phrase = cleanInline(old.text).replace(/[。.!！;；]+$/u, '').trim();
+    if (phrase.length < 2) return;
+    const pool = pools.find(p => p.kind === 'instruction');
+    for (let i = 0; i < pool.list.length; i += 1) {
+      const other = pool.list[i];
+      if (!other || Number(other.seq) !== seq || other.brief !== true || typeof other.text !== 'string') continue;
+      if (!other.text.includes(phrase)) continue;
+      pool.list[i] = { ...other, text: other.text.split(phrase).join('[已撤回约束]') };
+    }
+  };
+  for (const [seq, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+    const authority = group.some(item => item._authority === 'user') ? 'user' : 'assistant';
+    const allowedPools = authority === 'user' ? pools : pools.filter(pool => pool.kind === 'decision');
+    const targets = new Set();
+    let primary = null;
+    for (const item of group) {
+      const found = retractionTargets(item.text);
+      if (found.length) { for (const target of found) targets.add(target); primary = primary || item; }
+    }
+    if (targets.size > 0 && primary) {
+      const replacement = group.map(item => replacementKey(item.text)).find(Boolean) || '';
+      const relevantKeys = group.filter(item => retractionTargets(item.text).length > 0 || (replacement && replacementKey(item.text) === replacement) || isDirectRetraction(item.text))
+        .map(atomKeyHash);
+      for (const target of targets) {
+        const targetHash = `t:${stableKeyHash(target)}`;
+        for (const pool of allowedPools) {
+          const matching = pool.list.filter(item => item && latestDirectSeq(item) < seq && retractionKey(item.text) === target);
+          for (const old of matching) {
+            retire(pool.kind, old, primary, targetHash, 'retracted', relevantKeys);
+            if (pool.kind === 'instruction') maskRetractedInBase(old, Number(old.seq) || 0);
+          }
+        }
+      }
+      continue;
+    }
+    const rawKey = retractionKey(primary?.text ?? group[0].text);
+    if (rawKey.length < 2) continue;
+    const keyHash = `t:${stableKeyHash(rawKey)}`;
+    const incoming = group.find(item => retractionKey(item.text) === rawKey) || group[0];
+    const candidates = history
+      .filter(entry => (authority === 'user' ? (entry.kind === 'instruction' || entry.kind === 'decision') : entry.kind === 'decision') && entry.targetKey === keyHash
+        && Number(entry.supersededBySeq) > 0 && Number(entry.supersededBySeq) < seq && !entry.reactivatedBySeq)
+      .sort((a, b) => (Number(b.supersededBySeq) || 0) - (Number(a.supersededBySeq) || 0));
+    for (const previous of candidates) {
+      const keys = new Set([previous.supersededByKey, ...(Array.isArray(previous.supersededByKeys) ? previous.supersededByKeys : [])].filter(Boolean));
+      const retiring = [];
+      for (const pool of allowedPools) {
+        for (const superseder of pool.list.filter(item => item && latestDirectSeq(item) < seq && keys.has(atomKeyHash(item)))) retiring.push([pool.kind, superseder]);
+      }
+      if (retiring.length > 0) {
+        const explicit = text => /(?:改用|改为|换成|替换为)/u.test(text);
+        const replacement = group.filter(item => explicit(item.text)).map(item => replacementKey(item.text)).find(Boolean)
+          || retiring.filter(([, item]) => explicit(item.text)).map(([, item]) => replacementKey(item.text)).find(Boolean) || '';
+        for (const [kind, superseder] of retiring) {
+          const targetKey = `t:${stableKeyHash(replacement || retractionKey(superseder.text))}`;
+          retire(kind, superseder, incoming, targetKey, 'reasserted');
+        }
+        previous.reactivatedBySeq = seq;
+        break;
+      }
+    }
+  }
+  return {
+    instructions: pools.find(p => p.kind === 'instruction').list,
+    decisions: pools.find(p => p.kind === 'decision').list,
+    history: mergeSupersededHistory(history, [], LIMITS.supersededClaims),
+  };
 }
 
 function resolveLoopsWithCompletions(openLoops, completed) {
@@ -667,6 +1251,7 @@ function keepAtoms(existing, incoming, limit, { chronological = true, recentShar
       lastSeq: Math.max(Number(previous?.lastSeq ?? previous?.seq ?? 0) || 0, Number(atom.lastSeq ?? seq) || 0),
       lastDirectSeq: Math.max(previousLastDirect, incomingDirect, Number(atom.lastDirectSeq) || 0),
       ...(previous?.verified === true || atom.verified === true ? { verified: true } : {}),
+      ...(previous?.brief === true || atom.brief === true ? { brief: true } : {}),
     };
     // Reinsert so the newest occurrence is also the newest insertion.
     map.delete(key); map.set(key, next);
@@ -715,7 +1300,7 @@ function keepErrors(existing, incoming, limit) {
   for (const item of [...(Array.isArray(existing) ? existing : []), ...(Array.isArray(incoming) ? incoming : [])]) {
     if (!item || typeof item.text !== 'string' || !item.text) continue;
     const key = `${Number(item.seq) || 0}\u0000${item.text}`;
-    map.set(key, { seq: Number.isFinite(item.seq) ? item.seq : 0, text: clipStored(item.text, 260), weight: Number(item.weight) || 2 });
+    map.set(key, { seq: Number.isFinite(item.seq) ? item.seq : 0, text: clipStored(item.text, 260), weight: Number(item.weight) || 2, ...(item.verified === true ? { verified: true } : {}) });
   }
   return [...map.values()].sort((a, b) => a.seq - b.seq).slice(-limit);
 }
@@ -748,7 +1333,9 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
   // Completed work gets its own larger old-milestone reserve than ordinary
   // decisions: even many recent "verified/passed" notes must not evict an
   // earlier release, fix or artifact-completion milestone.
-  const completed = keepAtoms(base.completed, batch?.completed, LIMITS.completed, { recentShare: 0.55 });
+  const completedMerged = keepAtoms(base.completed, batch?.completed, LIMITS.completed, { recentShare: 0.55 });
+  const versioned = applyVersionSupersession(completedMerged, base.supersededClaims, { at: meta.at, existingWinners: base.versionWinners });
+  const completed = versioned.active;
   // A low-trust checkpoint that merely repeats an already closed task must not
   // resurrect it. A direct open-loop occurrence (existing or in this batch)
   // is stronger evidence that the task genuinely reopened and is preserved.
@@ -772,6 +1359,10 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
   const loopResolution = resolveLoopsWithCompletions(pendingLoops, completed);
   const resolvedAt = Number.isFinite(meta.at) ? meta.at : Date.now();
   const newlyClosed = loopResolution.closed.map(item => ({ ...item, resolvedAt }));
+  const keptInstructions = keepAtoms(base.instructions, batch?.instructions, LIMITS.instructions);
+  const keptDecisions = keepAtoms(base.decisions, batch?.decisions, LIMITS.decisions);
+  const retracted = applyExplicitRetractions(keptInstructions, keptDecisions, batch, base.supersededClaims, { at: meta.at });
+  const assistantNotes = keepAtoms(base.assistantNotes, batch?.assistantNotes, LIMITS.assistantNotes);
   const next = {
     ...emptyMemoryLedger(base.sessionId || meta.sessionId || ''),
     ...base,
@@ -780,9 +1371,12 @@ export function mergeMemoryLedger(previous, batch, meta = {}) {
     events: (Number(base.events) || 0) + (Number(batch?.events) || 0),
     maxSeq: Math.max(0, Number(base.maxSeq) || 0, Number(batch?.maxSeq) || 0, Number.isFinite(meta.end) ? meta.end : 0),
     handoffMarks: base.handoffMarks && typeof base.handoffMarks === 'object' ? base.handoffMarks : {},
-    instructions: keepAtoms(base.instructions, batch?.instructions, LIMITS.instructions),
-    decisions: keepAtoms(base.decisions, batch?.decisions, LIMITS.decisions),
+    instructions: retracted.instructions,
+    decisions: retracted.decisions,
     completed,
+    assistantNotes,
+    supersededClaims: mergeSupersededHistory(versioned.history, retracted.history, LIMITS.supersededClaims),
+    versionWinners: versioned.winners,
     openLoops: loopResolution.kept,
     closedLoops: keepClosedLoops(base.closedLoops, newlyClosed, LIMITS.closedLoops),
     resolvedLoops: Math.max(0, Number(base.resolvedLoops) || 0) + loopResolution.resolved,
@@ -819,7 +1413,7 @@ export function memorySummary(ledger) {
   return {
     version: ledger.version ?? null, folds: Number(ledger.folds) || 0, events: Number(ledger.events) || 0,
     updatedAt: Number(ledger.updatedAt) || 0,
-    anchors: { instructions: count('instructions'), decisions: count('decisions'), completed: count('completed'), openLoops: count('openLoops'), closedLoops: count('closedLoops'), resolvedLoops: Number(ledger.resolvedLoops) || 0, artifacts: count('artifacts'), commands: count('commands'), errors: count('errors'), todos: Array.isArray(ledger.todos?.todos) ? ledger.todos.todos.length : 0, priorCheckpoints: Number(ledger.checkpointCount) || 0 },
+    anchors: { instructions: count('instructions'), decisions: count('decisions'), completed: count('completed'), openLoops: count('openLoops'), closedLoops: count('closedLoops'), resolvedLoops: Number(ledger.resolvedLoops) || 0, artifacts: count('artifacts'), commands: count('commands'), errors: count('errors'), assistantNotes: count('assistantNotes'), supersededClaims: count('supersededClaims'), versionWinners: Object.keys(ledger.versionWinners || {}).length, todos: Array.isArray(ledger.todos?.todos) ? ledger.todos.todos.length : 0, priorCheckpoints: Number(ledger.checkpointCount) || 0 },
     lastFold: ledger.lastFold ?? null,
   };
 }
@@ -861,11 +1455,30 @@ export function sanitizeMemoryLedger(ledger) {
     }
     decisionInput = keptDecisions;
   }
+  // Reclassify process narration written by older builds (or restored from a
+  // backup) into the low-trust notes bucket. Nothing is deleted from raw
+  // history, and already-landed decisions/completions bypass this check.
+  const noteInput = [...(Array.isArray(ledger.assistantNotes) ? ledger.assistantNotes : [])];
+  const isProcessNote = item => item && typeof item === 'object' && typeof item.text === 'string'
+    && (item.source === 'assistant' || item.source === 'checkpoint') && assistantProcessNote(item.text);
+  decisionInput = decisionInput.filter(item => {
+    if (!isProcessNote(item)) return true;
+    noteInput.push({ ...item, weight: 1 });
+    return false;
+  });
+  completedInput = completedInput.filter(item => {
+    if (!isProcessNote(item)) return true;
+    noteInput.push({ ...item, weight: 1 });
+    return false;
+  });
   // Revalidate on every load as well as on first migration. This drops false
   // positives written by an earlier build or a looser reader, and makes the
   // sanitizer's completed/loop invariants self-healing for derived caches.
-  const completed = keepAtoms([], atoms(completedInput, 520).filter(item => {
+  const completedValidated = keepAtoms([], atoms(completedInput, 520).filter(item => {
     if (!item || typeof item !== 'object' || typeof item.text !== 'string') return false;
+    // A single mixed-version log line is ambiguous: keep it only in raw recall,
+    // never as an active "current version" completion.
+    if (item.source === 'tool' && toolVersionClaims(item.text).length > 1) return false;
     // New producers persist the classification decision. Clipping can remove
     // the only word that evidence ("已完成/通过") and re-running the predicate
     // after a reload would otherwise silently drop a valid, already-stored
@@ -875,6 +1488,8 @@ export function sanitizeMemoryLedger(ledger) {
     if (item.source === 'todo') return true;
     return completionScore(item.text) > 0;
   }).map(item => ({ ...item, verified: true })), LIMITS.completed, { recentShare: 0.55 });
+  const versioned = applyVersionSupersession(completedValidated, ledger.supersededClaims, { at: Number(ledger.updatedAt) || 0, existingWinners: ledger.versionWinners });
+  const completed = versioned.active;
   let openLoops = keepAtoms([], atoms(ledger.openLoops, 520), LIMITS.openLoops);
   const closedTaskKeys = new Set([
     ...(Array.isArray(ledger.closedLoops) ? ledger.closedLoops : []),
@@ -898,7 +1513,7 @@ export function sanitizeMemoryLedger(ledger) {
   );
   const errors = keepErrors([], (Array.isArray(ledger.errors) ? ledger.errors : [])
     .map(item => item && typeof item === 'object' ? { ...item, text: clipText(item.text ?? '', 260) } : item)
-    .filter(item => item && typeof item.text === 'string' && !isCodeLikeToolLine(item.text)), LIMITS.errors);
+    .filter(item => item && typeof item.text === 'string' && (item.verified === true || isErrorEvidenceLine(item.text))), LIMITS.errors);
   const toolCounts = {};
   if (ledger.toolCounts && typeof ledger.toolCounts === 'object') {
     for (const [name, count] of Object.entries(ledger.toolCounts)) {
@@ -920,8 +1535,18 @@ export function sanitizeMemoryLedger(ledger) {
       };
     }
   }
-  const instructions = keepAtoms([], atoms(ledger.instructions, 1200), LIMITS.instructions);
+  const promotedSeqs = new Set((Array.isArray(ledger.instructions) ? ledger.instructions : [])
+    .filter(item => item && item.source === 'user-constraint').map(item => Number(item.seq) || 0));
+  const instructionInput = (Array.isArray(ledger.instructions) ? ledger.instructions : []).map(item => {
+    if (!item || typeof item !== 'object') return item;
+    if (item.source === 'user-constraint') return item;
+    const source = item.source || 'user';
+    return { ...item, source, ...(promotedSeqs.has(Number(item.seq) || 0) && source === 'user' ? { brief: true } : {}) };
+  });
+  const instructions = keepAtoms([], atoms(instructionInput, 1200), LIMITS.instructions);
   const decisions = keepAtoms([], atoms(decisionInput, 520), LIMITS.decisions);
+  const assistantNotes = keepAtoms([], atoms(noteInput, 520).filter(item => item && typeof item === 'object' && typeof item.text === 'string'), LIMITS.assistantNotes);
+  const supersededClaims = mergeSupersededHistory(versioned.history, [], LIMITS.supersededClaims);
   const artifacts = keepArtifacts([], Array.isArray(ledger.artifacts) ? ledger.artifacts.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), path: clipText(item.path ?? '', 420), action: clipText(item.action ?? '', 24) } : item).filter(Boolean) : [], LIMITS.artifacts);
   const commands = keepCommands([], Array.isArray(ledger.commands) ? ledger.commands.map(item => item && typeof item === 'object' ? { ...item, tool: clipText(item.tool ?? 'tool', 64), text: clipText(item.text ?? '', 260) } : item).filter(Boolean) : [], LIMITS.commands);
   const todos = ledger.todos && typeof ledger.todos === 'object' && Array.isArray(ledger.todos.todos)
@@ -929,7 +1554,7 @@ export function sanitizeMemoryLedger(ledger) {
     : null;
   const observedSeqs = [
     Number(ledger.maxSeq) || 0, Number(ledger.reconcileThroughSeq) || 0,
-    ...instructions, ...decisions, ...completed, ...openLoops, ...artifacts, ...commands, ...errors,
+    ...instructions, ...decisions, ...completed, ...openLoops, ...artifacts, ...commands, ...errors, ...assistantNotes,
     ...(todos?.todos ?? []),
   ].map(item => typeof item === 'number' ? item : Number(item?.lastSeq ?? item?.seq ?? ledger.todos?.seq ?? 0) || 0);
   const maxSeq = Math.max(0, ...observedSeqs);
@@ -944,6 +1569,9 @@ export function sanitizeMemoryLedger(ledger) {
     instructions,
     decisions,
     completed,
+    assistantNotes,
+    supersededClaims,
+    versionWinners: versioned.winners,
     openLoops,
     closedLoops,
     resolvedLoops: Math.max(0, Number(ledger.resolvedLoops) || 0) + migratedResolved,
@@ -986,6 +1614,10 @@ function fitSection(title, entries, cap, maxItems) {
 
 function closureCoverageKey(item) {
   return `closure:${Number(item?.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+}
+
+function supersedeCoverageKey(item) {
+  return `supersede:${stableKeyHash(`${item?.kind || ''}|${item?.oldKey || item?.family || atomKey(item)}|${Number(item?.supersededBySeq) || 0}`)}`;
 }
 
 /** Closure keys already decided before a full baseline card. A full card does
@@ -1065,28 +1697,44 @@ export function renderMemoryAnchor(ledger, options = {}) {
   const directSeqNote = (item, direct) => direct !== Number(item.seq)
     ? `再次直接确认（原 seq ${Number(item.seq) || 0}）${item.source === 'checkpoint' ? ' · 前序检查点转述' : ''}`
     : '';
+  const promotedBySeq = new Map();
+  for (const item of ledger.instructions ?? []) {
+    if (!item || item.source !== 'user-constraint' || typeof item.text !== 'string') continue;
+    const seq = Number(item.seq) || 0;
+    const phrase = cleanInline(item.text).replace(/[。.!！;；]+$/u, '').trim();
+    if (phrase.length < 2) continue;
+    const list = promotedBySeq.get(seq) || [];
+    list.push(phrase);
+    promotedBySeq.set(seq, list);
+  }
   const instructions = [...(ledger.instructions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
-      const key = `instruction:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+      const key = instructionRenderKey(item);
       const direct = latestDirect(item);
       const note = directSeqNote(item, direct);
-      return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(item.text, 190)}` };
+      const exact = item.source === 'user-constraint' || (item.source === 'user' && item.brief !== true && Number(item.weight) >= 3 && cleanInline(item.text).length <= 800);
+      let shownText = item.text;
+      if (item.source === 'user' && item.brief === true) {
+        for (const phrase of promotedBySeq.get(Number(item.seq) || 0) || []) shownText = shownText.split(phrase).join('[约束见独立条目]');
+      }
+      return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(shownText, exact ? 800 : 190)}` };
     }).filter(item => uncovered(item.key));
   const provenance = item => item.source === 'checkpoint' ? ' · 前序检查点转述' : ' · 助手自述未独立验证';
   const decisions = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
-      const key = `decision:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+      const key = decisionRenderKey(item);
       const direct = latestDirect(item);
       const note = directSeqNote(item, direct);
       return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 190)}` };
     }).filter(item => uncovered(item.key));
   const completedProvenance = item => item.source === 'tool' ? ' · 旧工具输出验证线索'
     : item.source === 'todo' ? ' · 待办工具自报已完成' : provenance(item);
-  const completed = [...(ledger.completed ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
+  const completedActive = applyVersionSupersession(ledger.completed ?? [], ledger.supersededClaims, { existingWinners: ledger.versionWinners }).active;
+  const completed = [...completedActive].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
       // Include the latest direct occurrence: closing a loop and later
       // re-completing the same wording is a new event, not a duplicate card.
-      const key = `completed:${item.source || ''}:${Number(item.lastDirectSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+      const key = completedRenderKey(item);
       const direct = latestDirect(item);
       const old = direct !== Number(item.seq) ? ` · 再次直接确认（原 seq ${Number(item.seq) || 0}${completedProvenance(item)}）` : completedProvenance(item);
       return { key, text: `[seq ${direct}${old}] ${clipText(item.text, 190)}` };
@@ -1101,6 +1749,11 @@ export function renderMemoryAnchor(ledger, options = {}) {
       const note = directSeqNote(item, direct);
       return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 170)}` };
     }).filter(item => uncovered(item.key));
+  const assistantNotes = [...(ledger.assistantNotes ?? [])].sort((a, b) => latestDirect(b) - latestDirect(a))
+    .map(item => {
+      const key = `note:${item.source || ''}:${Number(item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
+      return { key, text: `[seq ${Number(item.seq) || 0}${item.source === 'checkpoint' ? ' · 前序检查点' : ' · 助手自述'}] ${clipText(item.text, 150)}` };
+    }).filter(item => uncovered(item.key));
   const artifacts = [...(ledger.artifacts ?? [])].reverse().map(item => {
     const key = `artifact:${Number(item.seq) || 0}:${stableKeyHash(`${item.tool}\u0000${item.path}\u0000${item.action || ''}`)}`;
     return { key, text: `[seq ${item.seq} · ${clipText(item.tool, 64)}${item.action ? `/${clipText(item.action, 24)}` : ''}] ${clipText(item.path, 180)}` };
@@ -1113,7 +1766,21 @@ export function renderMemoryAnchor(ledger, options = {}) {
     const key = `error:${Number(item.seq) || 0}:${stableKeyHash(item.text)}`;
     return { key, text: `[seq ${item.seq} · 旧工具输出不可信摘录] ${clipText(item.text, 170)}` };
   }).filter(item => uncovered(item.key));
+  const supersedeNoteText = entry => {
+    const oldSeq = Number(entry.lastDirectSeq ?? entry.seq) || 0;
+    const bySeq = Number(entry.supersededBySeq) || 0;
+    if (entry.kind === 'completed') {
+      const sameVersion = entry.supersededVersion && entry.supersededByVersion
+        && compareVersions(entry.supersededVersion, entry.supersededByVersion) === 0;
+      return sameVersion
+        ? `[已重跑更新 · 原验证 seq ${oldSeq}] ${clipText(entry.text, 110)} 已由 seq ${bySeq} 的同版本重跑结果取代（${clipText(entry.supersededText || '', 80)}）；旧结果仅留原文可查`
+        : `[已取代 · 原验证 seq ${oldSeq}] ${clipText(entry.text, 110)} 已由 seq ${bySeq} 的 ${clipText(entry.supersededByVersion || '新版本', 20)} 取代（${clipText(entry.supersededText || '', 80)}）；旧结果仅留原文可查`;
+    }
+    if (entry.reason === 'retracted') return `[已撤回 · 原线索 seq ${oldSeq}] seq ${bySeq} 明确撤回：${clipText(entry.text, 110)}`;
+    return `[已取代 · 原线索 seq ${oldSeq}] seq ${bySeq} 直接重新确认后不再作为当前线索：${clipText(entry.text, 110)}`;
+  };
   const deltaNotes = [];
+  const obsoleteNotes = [];
   if (isDelta) {
     const closedLog = Array.isArray(ledger.closedLoops) ? ledger.closedLoops : [];
     for (const item of closedLog) {
@@ -1124,53 +1791,92 @@ export function renderMemoryAnchor(ledger, options = {}) {
         text: `[已关闭 · 原未完成线索 seq ${Number(item.seq) || 0}] 后续直接完成 seq ${Number(item.resolvedBySeq) || 0} 已确认：${clipText(item.text, 120)}`,
       });
     }
+    const supersededLog = [...(Array.isArray(ledger.supersededClaims) ? ledger.supersededClaims : [])]
+      .filter(entry => entry && entry.oldKey && !entry.reactivatedBySeq && covered.has(entry.oldKey))
+      .sort((a, b) => (Number(b.supersededBySeq) || 0) - (Number(a.supersededBySeq) || 0));
+    for (const entry of supersededLog) {
+      const key = supersedeCoverageKey(entry);
+      if (covered.has(key)) continue;
+      deltaNotes.push({ key, text: supersedeNoteText(entry) });
+    }
+  } else {
+    // A full fallback may coexist with an older unmarked card still visible
+    // in context. State the replacement explicitly instead of only omitting
+    // the obsolete version from the active list.
+    const recentObsolete = [...(Array.isArray(ledger.supersededClaims) ? ledger.supersededClaims : [])]
+      .filter(entry => entry && entry.oldKey && !entry.reactivatedBySeq)
+      .sort((a, b) => (Number(b.supersededAt) || 0) - (Number(a.supersededAt) || 0)
+        || (Number(b.supersededBySeq) || 0) - (Number(a.supersededBySeq) || 0))
+      .slice(0, 4);
+    for (const entry of recentObsolete) obsoleteNotes.push({ key: supersedeCoverageKey(entry), text: supersedeNoteText(entry) });
   }
 
   const completedTitle = '已完成/已验证进展（助手、待办或旧工具输出自报，非独立证明；先核对避免重复，不推翻当前任务）';
   const instructionsTitle = '用户曾明确提出的要求/约束（原话节选，旧要求可能已变更）';
   const decisionsTitle = '旧助手自述/前序记录线索（未独立验证，非事实清单）';
+  const notesTitle = '助手过程笔记（复盘、候选修法与状态快照；非事实、非当前任务；可能已过时）';
+  const obsoleteTitle = '已过时/已取代线索（仅历史，不代表当前；原文仍可查）';
+  const deltaTitle = '本次增量更新/关闭的旧线索（相对此前可见锚点；完整记录仍在原文）';
   const sections = [
-    { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', entries: todos, weight: 0.05, max: 10, cap: 3200 },
-    { title: completedTitle, entries: completed, weight: 0.31, max: 16, cap: 6500 },
-    { title: instructionsTitle, entries: instructions, weight: 0.22, max: 10, cap: 4500 },
-    { title: decisionsTitle, entries: decisions, weight: 0.16, max: 12, cap: 6000 },
-    { title: '旧自述里的未完成/后续线索（可能后来已完成，需核对）', entries: loops, weight: 0.06, max: 6, cap: 3000 },
-    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.10, max: 12, cap: 5000 },
-    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.05, max: 5, cap: 2500 },
-    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.05, max: 5, cap: 2500 },
-    { title: '本次增量关闭的旧线索（相对此前可见锚点；完整记录仍在原文）', entries: deltaNotes, weight: 0.07, max: 6, cap: 1500 },
+    { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', entries: todos, weight: 0.08, max: 10, cap: 3200, priority: 1 },
+    { title: '旧自述里的未完成/后续线索（可能后来已完成，需核对）', entries: loops, weight: 0.08, max: 6, cap: 3000, priority: 2 },
+    { title: instructionsTitle, entries: instructions, weight: 0.24, max: 10, cap: 4500, priority: 3 },
+    { title: deltaTitle, entries: deltaNotes, weight: 0.08, max: 6, cap: 1500, priority: 4 },
+    { title: decisionsTitle, entries: decisions, weight: 0.16, max: 12, cap: 6000, priority: 5 },
+    { title: completedTitle, entries: completed, weight: 0.20, max: 16, cap: 6500, priority: 6 },
+    { title: obsoleteTitle, entries: obsoleteNotes, weight: 0.04, max: 4, cap: 1500, priority: 7 },
+    { title: notesTitle, entries: assistantNotes, weight: 0.03, max: 4, cap: 1800, priority: 8 },
+    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.06, max: 12, cap: 5000, priority: 9 },
+    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.03, max: 5, cap: 2500, priority: 10 },
+    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.03, max: 5, cap: 2500, priority: 11 },
   ].filter(section => section.entries.length > 0);
   if (isDelta && sections.length === 0) return '';
 
   const rendered = [];
   const allocations = new Map();
+  // Reserve one real line for active tasks/constraints first. Completion
+  // milestones are high-signal but must never starve "what is needed now"
+  // when the handoff budget is tight.
+  const priority = [...sections].sort((a, b) => a.priority - b.priority);
+  const floorCaps = new Map();
+  let reserved = 0;
+  for (const section of priority) {
+    const first = section.entries[0];
+    const firstLength = first ? Math.min(60, String(typeof first === 'string' ? first : first.text).length + 3) : 0;
+    const needed = section.title.length + 1 + firstLength;
+    const floor = Math.min(section.cap, needed);
+    if (reserved + floor <= bodyBudget) {
+      floorCaps.set(section.title, floor);
+      reserved += floor;
+    } else floorCaps.set(section.title, 0);
+  }
+  const spare = Math.max(0, bodyBudget - reserved);
   const weightSum = sections.reduce((sum, section) => sum + section.weight, 0) || 1;
   for (const section of sections) {
     // Never reserve a fixed 110-char minimum per section: with eight non-empty
     // sections under a tight handoff budget that overflowed the body and the
     // final cut could leave a half-rendered section title.
-    const cap = Math.min(section.cap, Math.max(0, Math.floor(bodyBudget * section.weight / weightSum)));
+    const cap = Math.min(section.cap, (floorCaps.get(section.title) || 0) + Math.max(0, Math.floor(spare * section.weight / weightSum)));
     const fitted = fitSection(section.title, section.entries, cap, section.max);
     if (fitted.text) {
       allocations.set(section.title, { index: rendered.length, cap, included: fitted.included });
       rendered.push(fitted.text);
     }
   }
-  // Reclaim unused space for the two continuity-critical sections. Without
-  // this, a short/empty low-priority section could leave hundreds of chars
-  // unused while completed milestones were dropped from the card.
+  // Reclaim all unused space in priority order. Highest-value continuity
+  // sections get first refusal on what remained unused by short sections.
   const usedChars = () => rendered.reduce((sum, text, index) => sum + text.length + (index ? 1 : 0), 0);
-  for (const title of [completedTitle, instructionsTitle]) {
-    const section = sections.find(item => item.title === title);
+  for (const section of priority) {
+    const title = section.title;
     const allocation = allocations.get(title);
     if (!section || !allocation) continue;
     const spare = bodyBudget - usedChars();
     if (spare < 60) break;
-    const wider = fitSection(title, section.entries, allocation.cap + spare, section.max);
+    const wider = fitSection(title, section.entries, Math.min(section.cap, allocation.cap + spare), section.max);
     if (wider.text.length > rendered[allocation.index].length) {
       rendered[allocation.index] = wider.text;
       allocation.included = wider.included;
-      allocation.cap += spare;
+      allocation.cap = Math.min(section.cap, allocation.cap + spare);
     }
   }
   const body = rendered.join('\n');

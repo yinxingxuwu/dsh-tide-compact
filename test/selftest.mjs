@@ -309,7 +309,7 @@ function memoryFixture() {
   seqs.push(put('assistant/message', { message: { id: 'a-root', role: 'assistant', content: [{ type: 'reasoning', text: '隐藏推理刺点XYZ不应进入召回，也不应挤占可见结论。' }, { type: 'text', text: '根因已定位：缓存键遗漏了会话ID；最终决定采用复合键，并保留旧版本只读取证。' }] } }));
   for (let i = 1; i <= 8; i++) seqs.push(put('assistant/message', { message: { id: `a-chat-${i}`, role: 'assistant', content: [{ type: 'text', text: '好的，我继续观察一下。' }] } }));
   seqs.push(put('assistant/message', { message: { id: 'a-write', role: 'assistant', content: [{ type: 'tool-call', id: 'call-write', name: 'write', arguments: JSON.stringify({ file_path: 'D:/proj/src/memory-core.js', content: 'export const ledger = true;' }) }] } }));
-  seqs.push(put('tool/result', { message: { role: 'tool', content: [{ type: 'tool-result', callId: 'call-write', content: [{ type: 'text', text: 'Error: ENOENT missing config-memory-test.json' }] }] } }));
+  seqs.push(put('tool/result', { message: { role: 'tool', isError: true, content: [{ type: 'tool-result', callId: 'call-write', content: [{ type: 'text', text: 'Error: ENOENT missing config-memory-test.json' }] }] } }));
   seqs.push(put('assistant/message', { message: { id: 'a-todo', role: 'assistant', content: [{ type: 'tool-call', id: 'call-todo', name: 'todo_write', arguments: JSON.stringify({ todos: [{ content: '为潮汐补记忆锚点', status: 'in_progress' }, { content: '做真实 rc.5 验收', status: 'pending' }, { content: '写文档', status: 'completed' }] }) }] } }));
   seqs.push(put('assistant/message', { message: { id: 'a-patch', role: 'assistant', content: [{ type: 'tool-call', id: 'call-patch', name: 'apply_patch', arguments: JSON.stringify({ input: '*** Begin Patch\n*** Update File: plugins/interaction.js\n@@\n-old\n+new\n*** End Patch' }) }] } }));
   seqs.push(put('assistant/message', { message: { id: 'a-bash', role: 'assistant', content: [{ type: 'tool-call', id: 'call-bash', name: 'ops_bash', arguments: JSON.stringify({ command: 'node plugins/test.js --memory\nsecond line ignored' }) }] } }));
@@ -321,7 +321,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.2.2');
+  assert.equal(VERSION, '1.3.0');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -2190,11 +2190,12 @@ await test('v1.2 evidence time and source trust survive restatements; stale todo
   const partialClosures = new Set();
   const firstClosureDelta = __test.renderMemoryAnchor(multi, { maxChars: 600, coveredKeys: multiFull, visibleGenerations: [1], manifest: partialClosures });
   const shownClosures = [...partialClosures].filter(key => key.startsWith('closure:'));
-  assert.ok(shownClosures.length < 2, 'tight delta cannot fully show both closure lines');
+  assert.equal(shownClosures.length, 2, 'v1.3 tight delta prioritizes active/closure updates before historical completed entries');
+  assert.ok(firstClosureDelta.includes('原未完成线索 seq 2') && firstClosureDelta.includes('原未完成线索 seq 3'));
   const closureCovered = new Set([...multiFull, ...partialClosures]);
   const secondClosureDelta = __test.renderMemoryAnchor(multi, { maxChars: 5200, coveredKeys: closureCovered, visibleGenerations: [1, 2], manifest: new Set() });
   const combinedClosures = `${firstClosureDelta}\n${secondClosureDelta}`;
-  assert.ok(combinedClosures.includes('原未完成线索 seq 2') && combinedClosures.includes('原未完成线索 seq 3'), 'closures omitted or truncated by the tight delta arrive later');
+  assert.ok(combinedClosures.includes('原未完成线索 seq 2') && combinedClosures.includes('原未完成线索 seq 3'), 'closure updates are delivered without waiting for another fold');
 
   // Reversing a decision/constraint and later restating the original directly
   // must be a new occurrence in the delta, not hidden by the old covered key.
@@ -2239,7 +2240,7 @@ await test('v1.2 evidence time and source trust survive restatements; stale todo
   assert.equal(__test.renderMemoryAnchor(longKeyLedger, { maxChars: 12000, coveredKeys: longCovered, visibleGenerations: [1], manifest: new Set() }), '', 'a long constraint is not resent on every delta due to key truncation');
 });
 
-await test('v1.2 tight cards truncate long lines while retaining the first constraint and completed milestone', () => {
+await test('v1.3 tight cards prioritize active todo/loop/constraint before historical completed milestones', () => {
   const ledger = {
     version: 1, sessionId: 'tight-v12', folds: 3, events: 20,
     instructions: [{ seq: 1, text: `必须保留这条长约束${'边界条件'.repeat(50)}`, weight: 4, firstSeq: 1, lastSeq: 1, lastDirectSeq: 1 }],
@@ -2256,8 +2257,13 @@ await test('v1.2 tight cards truncate long lines while retaining the first const
     assert.ok(card.length <= maxChars, `tight card ${card.length} > ${maxChars}`);
     assert.ok(card.endsWith('不要猜测或重复已做过的工作。'));
     assert.ok(card.includes('必须保留这条长约束'), `constraint visible at ${maxChars}: ${card.slice(0, 500)}`);
-    assert.ok(card.includes('已完成关键发布'), `completion visible at ${maxChars}: ${card.slice(0, 500)}`);
-    assert.ok(card.includes('已完成/已验证进展') && card.includes('用户曾明确提出的要求'));
+    assert.ok(card.includes('继续检查'), `active todo visible at ${maxChars}: ${card.slice(0, 500)}`);
+    assert.ok(card.includes('下一步还要复查'), `active loop visible at ${maxChars}: ${card.slice(0, 500)}`);
+    assert.ok(card.includes('用户曾明确提出的要求'));
+    if (maxChars >= 800) {
+      assert.ok(card.includes('已完成关键发布'), `completion visible at ${maxChars}: ${card.slice(0, 500)}`);
+      assert.ok(card.includes('已完成/已验证进展'));
+    }
     const lines = card.split('\n');
     const titles = ['模型自报待办快照', '已完成/已验证进展', '用户曾明确提出的要求', '旧助手自述/前序记录', '旧自述里的未完成', '工作文件/路径线索', '关键命令线索', '失败/异常线索'];
     for (let i = 0; i < lines.length; i++) {
@@ -2359,7 +2365,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.2.2');
+    assert.equal(status.version, '1.3.0');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);
@@ -3227,6 +3233,7 @@ await test('v1.2.2 secret redaction stays linear and covers URL, cookie, Slack a
 
   const secrets = [
     ['xoxb-123456789012-abcdefXYZ', 'slack'],
+    ['xapp-1-A0123456789-abcdefXYZ', 'slack app token'],
     ['{"password": "my secret pass"}', 'quoted value with space'],
     ['Cookie: sessionid=abc123; csrftoken=zyxwvutsrqponmlk', 'multi-cookie header'],
     ['https://:Sup3rS3cretPassw0rd@example.com', 'empty username URL'],
@@ -3235,7 +3242,7 @@ await test('v1.2.2 secret redaction stays linear and covers URL, cookie, Slack a
   ];
   for (const [sample, label] of secrets) {
     const safe = redactMemorySecrets(sample);
-    assert.ok(!safe.includes('123456789012') && !safe.includes('my secret pass') && !safe.includes('zyxwvutsrqponmlk')
+    assert.ok(!safe.includes('123456789012') && !safe.includes('A0123456789') && !safe.includes('my secret pass') && !safe.includes('zyxwvutsrqponmlk')
       && !safe.includes('Sup3rS3cret') && !safe.includes('pass12345'), `${label} leaked: ${safe}`);
     assert.ok(safe.includes('[已脱敏]'), `${label} should leave a marker`);
   }
@@ -3373,6 +3380,450 @@ await test('v1.2.2 seeded fork rebuilds the whole inherited ledger and unmarked 
     assert.equal(third.messages[0].source.delta, true, 'once a marked baseline exists, later folds return to compact deltas');
     assert.ok(third.messages[0].content[0].text.includes('· G12】') && third.messages[0].content[0].text.includes('子会话第二条约束'));
   } catch (error) { console.error(readStatus(h)?.sessions?.[0]); throw error; } finally { try { h.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+await test('v1.3 process narration is demoted to notes and only trusted execution errors enter the error section', () => {
+  const noise = '结论：暂不放行 v1.2.0。\n当前 85 项自测全过，但还有 3 个 P1（均已只读复现，未改文件）。\n修法：deltaNotes 直接按 covered 差集筛 closedLog，不要用 resolvedLoops 计数。\n最终决定采用方案 B，并已发布。';
+  const assistantEvent = { seq: 1, type: 'assistant/message', data: { message: { id: 'a-process', role: 'assistant', content: [{ type: 'text', text: noise }] } } };
+  const checkpointEvent = { seq: 2, type: 'user/message', data: { source: { kind: 'compact-checkpoint' }, message: { role: 'user', content: [{ type: 'text', text: '<compacted-summary>\n结论：暂不放行 v1.2.0。\n下一步还需检查旧格式兼容。\n</compacted-summary>' }] } } };
+  const procBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 1 ? assistantEvent : seq === 2 ? checkpointEvent : undefined; } }, [1, 2]);
+  assert.equal(procBatch.assistantNotes.length, 4);
+  assert.ok(procBatch.assistantNotes.some(item => item.text.includes('暂不放行 v1.2.0')));
+  assert.ok(procBatch.assistantNotes.some(item => item.text.includes('还有 3 个 P1')));
+  assert.ok(procBatch.assistantNotes.some(item => item.text.includes('修法：')));
+  assert.equal(procBatch.decisions.length, 0, 'audit snapshots/proposed fixes are not durable decisions');
+  assert.equal(procBatch.completed.length, 1);
+  assert.ok(procBatch.completed[0].text.includes('最终决定采用方案 B，并已发布'), 'landed explicit decision/completion survives');
+  assert.ok(procBatch.openLoops.some(item => item.source === 'checkpoint' && item.text.includes('旧格式兼容')), 'explicit next-step remains an open loop');
+
+  const legacyNoise = {
+    ...__test.emptyMemoryLedger('legacy-noise'),
+    folds: 1,
+    decisions: [
+      { seq: 1166, source: 'assistant', text: '结论：**暂不放行 v1.2.0**。', weight: 4 },
+      { seq: 1167, source: 'assistant', text: '最终决定采用 hash 复合键并已发布。', weight: 5 },
+    ],
+    completed: [{ seq: 1168, source: 'assistant', verified: true, text: '当前 85 项自测全过，但还有 3 个 P1（均已只读复现，未改文件）。', weight: 7 }],
+  };
+  const cleaned = __test.sanitizeMemoryLedger(legacyNoise);
+  assert.equal(cleaned.decisions.length, 1); assert.ok(cleaned.decisions[0].text.includes('hash 复合键'));
+  assert.equal(cleaned.completed.length, 0);
+  assert.ok(cleaned.assistantNotes.some(item => item.text.includes('暂不放行')));
+  assert.ok(cleaned.assistantNotes.some(item => item.text.includes('还有 3 个 P1')));
+  assert.deepEqual(__test.memorySummary(__test.sanitizeMemoryLedger(JSON.parse(JSON.stringify(cleaned)))).anchors, __test.memorySummary(cleaned).anchors, 'process-note reclassification is idempotent');
+
+  const calls = [
+    ['call-read', 'read'], ['call-web', 'web_search'], ['call-wait', 'wait_agent'], ['call-bash', 'ops_bash'], ['call-failread', 'read'],
+  ];
+  const events = new Map();
+  events.set(1, { seq: 1, type: 'assistant/message', data: { message: { role: 'assistant', content: calls.map(([id, name]) => ({ type: 'tool-call', id, name, arguments: '{}' })) } } });
+  const result = (seq, callId, text, extra = {}) => events.set(seq, { seq, type: 'tool/result', data: { message: { role: 'tool', callId, content: [{ type: 'text', text }], ...extra } } });
+  result(2, 'call-read', "-const ZERO_ERRORS_RE = /(error|failed)/;\nreturn { kind: 'error', text: 'x' };\n`failure modes` discussed below.");
+  result(3, 'call-web', 'Abstract: failure modes and error code to find in prior work.');
+  result(4, 'call-wait', '{"timedOut":true}\n{"timedOut":false}');
+  result(5, 'call-bash', "-const ZERO_ERRORS_RE = /(error|failed)/;\nreturn { kind: 'error', text: 'x' };\nAssertionError: real failure\nTIDE_COMPACT_SELFTEST_OK version=1.3.0 passed=91");
+  result(6, 'call-failread', 'EACCES: permission denied reading config', { isError: true });
+  const toolBatch = __test.extractMemoryAnchors({ eventAt(seq) { return events.get(seq); } }, [1, 2, 3, 4, 5, 6]);
+  assert.equal(toolBatch.errors.length, 2, JSON.stringify(toolBatch.errors));
+  assert.ok(toolBatch.errors.some(item => /AssertionError: real failure/.test(item.text)));
+  assert.ok(toolBatch.errors.some(item => /EACCES: permission denied/.test(item.text)));
+  assert.equal(toolBatch.errors.some(item => /ZERO_ERRORS_RE|failure modes|timedOut|error code to find/.test(item.text)), false);
+  assert.equal(toolBatch.completed.length, 1);
+  assert.ok(toolBatch.completed[0].text.includes('version=1.3.0 passed=91'));
+});
+
+await test('v1.3 versioned tool evidence supersedes old releases by semver, announces replacement and keeps history', () => {
+  const done = (seq, text) => ({ seq, text, weight: 7, source: 'tool', verified: true });
+  let ledger = __test.mergeMemoryLedger(__test.emptyMemoryLedger('versioned'), {
+    events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+    completed: [
+      done(10, 'TIDE_COMPACT_SELFTEST_OK version=1.9.0 passed=80'),
+      done(20, 'Published package dsh-tide-compact@1.9.0'),
+      done(21, 'Published package other-pkg@2.0.0'),
+    ],
+  }, { at: 1 });
+  const full = new Set();
+  __test.renderMemoryAnchor(ledger, { maxChars: 5200, manifest: full });
+  ledger = __test.mergeMemoryLedger(ledger, {
+    events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+    completed: [
+      done(30, 'TIDE_COMPACT_SELFTEST_OK version=1.10.0 passed=90'),
+      done(31, 'Published package dsh-tide-compact@1.10.0'),
+    ],
+  }, { at: 2 });
+  assert.deepEqual(ledger.completed.map(item => item.text).sort(), [
+    'Published package dsh-tide-compact@1.10.0',
+    'Published package other-pkg@2.0.0',
+    'TIDE_COMPACT_SELFTEST_OK version=1.10.0 passed=90',
+  ].sort());
+  assert.equal(ledger.supersededClaims.length, 2);
+  const delta = __test.renderMemoryAnchor(ledger, { maxChars: 5200, coveredKeys: full, visibleGenerations: [1], manifest: new Set() });
+  assert.ok(delta.includes('[已取代 · 原验证 seq 10]') && delta.includes('1.10.0 取代'));
+  assert.ok(delta.includes('Published package dsh-tide-compact@1.9.0') && delta.includes('Published package dsh-tide-compact@1.10.0'));
+  assert.equal(delta.includes('other-pkg@2.0.0 appears'), false);
+  const late = __test.mergeMemoryLedger(ledger, {
+    events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+    completed: [done(40, 'TIDE_COMPACT_SELFTEST_OK version=1.8.0 passed=70')],
+  }, { at: 3 });
+  assert.equal(late.completed.some(item => item.text.includes('version=1.8.0')), false, 'a late lower-version success cannot regain active status');
+  assert.ok(late.supersededClaims.some(item => item.text.includes('version=1.8.0') && item.supersededByVersion === '1.10.0'));
+  const rerun = __test.mergeMemoryLedger(late, {
+    events: 1, counts: { checkpoints: 0 }, toolCounts: {},
+    completed: [done(50, 'TIDE_COMPACT_SELFTEST_OK version=1.10.0 passed=91')],
+  }, { at: 4 });
+  assert.equal(rerun.completed.some(item => item.text.includes('passed=90')), false);
+  assert.ok(rerun.completed.some(item => item.text.includes('passed=91')), 'same version rerun keeps the newest direct result');
+  const legacy = { ...__test.emptyMemoryLedger('legacy-versioned'), folds: 1, completed: [done(1, 'TIDE_COMPACT_SELFTEST_OK version=1.9.0 passed=80'), done(2, 'TIDE_COMPACT_SELFTEST_OK version=1.10.0 passed=90')] };
+  const clean = __test.sanitizeMemoryLedger(legacy);
+  assert.deepEqual(clean.completed.map(item => item.text), ['TIDE_COMPACT_SELFTEST_OK version=1.10.0 passed=90']);
+  assert.equal(clean.supersededClaims.length, 1);
+  assert.deepEqual(__test.memorySummary(__test.sanitizeMemoryLedger(JSON.parse(JSON.stringify(clean)))).anchors, __test.memorySummary(clean).anchors);
+});
+
+await test('v1.3 explicit retraction supersedes only locatable targets and direct reassertion restores the newer chronology', () => {
+  const events = new Map([
+    [1, { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '必须使用部署方案A。' }] } } }],
+    [10, { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '撤销此前“必须使用部署方案A”的要求，改用部署方案B。' }] } } }],
+    [20, { seq: 20, type: 'user/message', data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '必须使用部署方案A。' }] } } }],
+    [30, { seq: 30, type: 'user/message', data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '必须使用部署方案B。' }] } } }],
+  ]);
+  let ledger = __test.emptyMemoryLedger('retraction');
+  const add = seq => {
+    const batch = __test.extractMemoryAnchors({ eventAt(s) { return events.get(s); } }, [seq]);
+    ledger = __test.mergeMemoryLedger(ledger, batch, { at: seq, start: seq, end: seq });
+  };
+  add(1);
+  const covered = new Set();
+  __test.renderMemoryAnchor(ledger, { maxChars: 5200, manifest: covered });
+  add(10);
+  assert.equal(ledger.instructions.some(item => item.text === '必须使用部署方案A'), false);
+  assert.ok(ledger.instructions.some(item => item.text.includes('改用部署方案B')));
+  assert.ok(ledger.supersededClaims.some(item => item.kind === 'instruction' && item.reason === 'retracted' && item.supersededBySeq === 10));
+  const retractDelta = __test.renderMemoryAnchor(ledger, { maxChars: 5200, coveredKeys: covered, visibleGenerations: [1], manifest: new Set() });
+  assert.ok(retractDelta.includes('[已撤回 · 原线索 seq 1] seq 10 明确撤回：必须使用部署方案A'));
+  add(20);
+  assert.equal(ledger.instructions.some(item => item.text.includes('撤销此前')), false, 'direct reassertion retires the statement that replaced the old rule');
+  assert.deepEqual(ledger.instructions.map(item => item.text), ['必须使用部署方案A。']);
+  assert.ok(ledger.supersededClaims.some(item => item.reason === 'reasserted' && /^t:[0-9a-f]+$/.test(item.targetKey || '')));
+  add(30);
+  assert.equal(ledger.instructions.some(item => item.text.startsWith('必须使用部署方案A')), false);
+  assert.ok(ledger.instructions.some(item => item.text.startsWith('必须使用部署方案B')));
+
+  const ambiguous = __test.mergeMemoryLedger(
+    __test.mergeMemoryLedger(__test.emptyMemoryLedger('no-guess'), {
+      events: 1, counts: { checkpoints: 0 }, toolCounts: {}, instructions: [{ seq: 1, text: '必须使用部署方案A。', weight: 4, source: 'user-constraint' }],
+    }, { at: 1 }),
+    { events: 1, counts: { checkpoints: 0 }, toolCounts: {}, instructions: [{ seq: 5, text: '必须改用部署方案B。', weight: 4, source: 'user-constraint' }] },
+    { at: 2 },
+  );
+  assert.equal(ambiguous.instructions.length, 2, 'implicit reversal without explicit withdrawal keeps both claims visible');
+  assert.equal(ambiguous.supersededClaims.length, 0);
+  const clean = __test.sanitizeMemoryLedger(JSON.parse(JSON.stringify(ledger)));
+  assert.equal(clean.instructions.length, 1);
+  assert.ok(clean.supersededClaims.length >= 3);
+});
+
+await test('v1.3 exact constraints survive rendering, tight cards keep active work, and real bracket statuses are extracted', () => {
+  const longRule = `必须保留完整约束：${'边界规则不能截断'.repeat(70)}——终点点`;
+  const exactCard = __test.renderMemoryAnchor({
+    ...__test.emptyMemoryLedger('exact-rule'), folds: 1, events: 2,
+    instructions: [{ seq: 1, text: longRule, weight: 4, source: 'user-constraint', lastDirectSeq: 1 }],
+  }, { maxChars: 5200, recallAvailable: true });
+  assert.ok(longRule.length > 500);
+  assert.ok(exactCard.includes(longRule), 'explicit constraint wording is rendered whole rather than clipped at 190 chars');
+
+  const mk = (n, prefix, offset, source = 'assistant') => Array.from({ length: n }, (_, i) => ({ seq: offset + i + 1, text: `${prefix}${i}：${'证据与说明'.repeat(12)}`, weight: 4, source, lastDirectSeq: offset + i + 1 }));
+  const budgetLedger = {
+    version: 1, sessionId: 'budget-v13', folds: 2, events: 50, maxSeq: 60,
+    instructions: mk(4, '必须遵守约束', 0, 'user-constraint'), decisions: mk(6, '结论：决定保留', 10), completed: mk(8, '已完成里程碑', 20),
+    openLoops: [{ seq: 31, text: '下一步还要完成部署验证', weight: 3, source: 'assistant', lastDirectSeq: 31 }],
+    artifacts: [], commands: [], errors: [],
+    todos: { seq: 40, todos: [{ content: '当前关键待办：完成发布验收', status: 'in_progress' }] },
+  };
+  for (const maxChars of [600, 800, 1000, 1200]) {
+    const card = __test.renderMemoryAnchor(budgetLedger, { maxChars, recallAvailable: true });
+    assert.ok(card.length <= maxChars);
+    assert.ok(card.includes('当前关键待办：完成发布验收'), `todo visible at ${maxChars}: ${card.slice(0, 500)}`);
+    assert.ok(card.includes('下一步还要完成部署验证'), `active loop visible at ${maxChars}: ${card.slice(0, 500)}`);
+    assert.ok(card.includes('必须遵守约束3'), `constraint visible at ${maxChars}: ${card.slice(0, 500)}`);
+    assert.equal(card.includes('已完成里程碑7'), maxChars >= 800, `completed only after active essentials at ${maxChars}`);
+    assert.equal(card.includes('已完成/已验证进展'), maxChars >= 800, `no orphan completed title at ${maxChars}`);
+  }
+  const bracketEvent = { seq: 5, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '[已完成] 修复登录 bug，测试全部通过。\n[待办] 更新 README 文档。' }] } } };
+  const bracketBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 5 ? bracketEvent : undefined; } }, [5]);
+  assert.ok(bracketBatch.completed.some(item => item.text.includes('[已完成] 修复登录 bug')));
+  assert.ok(bracketBatch.openLoops.some(item => item.text.includes('[待办] 更新 README')));
+  const generated = { seq: 6, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '[待办 · seq 6] 生成行\n[已完成 · seq 6] 生成行\n[待核对·后续有完成线索 seq 9 · seq 6] 生成行' }] } } };
+  const generatedBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 6 ? generated : undefined; } }, [6]);
+  for (const key of ['decisions', 'completed', 'openLoops']) assert.equal(generatedBatch[key].length, 0, `generated todo row still filtered from ${key}`);
+});
+
+await test('v1.3.0 review: retraction needs user authority, polarity, and hashed lineage across long or split messages', () => {
+  const event = (seq, role, text) => ({
+    seq, type: role === 'user' ? 'user/message' : 'assistant/message',
+    data: { ...(role === 'user' ? { source: { kind: 'user' } } : {}), message: { role, content: [{ type: 'text', text }] } },
+  });
+  const run = steps => {
+    let ledger = __test.emptyMemoryLedger('retraction-hardening');
+    for (const [seq, role, text] of steps) {
+      const batch = __test.extractMemoryAnchors({ eventAt(s) { return s === seq ? event(seq, role, text) : undefined; } }, [seq]);
+      ledger = __test.mergeMemoryLedger(ledger, batch, { at: seq, start: seq, end: seq });
+    }
+    return ledger;
+  };
+  const guarded = run([
+    [1, 'user', '必须保留旧版本只读。'],
+    [2, 'assistant', '是否需要取消保留旧版本只读的要求？'],
+    [3, 'assistant', '如果迁移失败，就取消保留旧版本只读的要求。'],
+    [4, 'assistant', '建议取消保留旧版本只读的要求，改用只读副本。'],
+    [5, 'assistant', '取消保留旧版本只读的要求会丢失审计线索。'],
+    [6, 'user', '不要取消保留旧版本只读的要求。'],
+    [7, 'user', '如果迁移失败就取消保留旧版本只读的要求。'],
+  ]);
+  assert.ok(guarded.instructions.some(item => item.text === '必须保留旧版本只读。'), 'assistant questions/proposals/warnings and conditional or negated user wording never retract a live rule');
+  assert.equal(guarded.supersededClaims.length, 0);
+
+  const polarity = run([
+    [1, 'user', '不要保留旧版本只读。'],
+    [2, 'user', '必须保留旧版本只读。'],
+    [3, 'user', '撤销此前“必须保留旧版本只读”的要求。'],
+  ]);
+  assert.ok(polarity.instructions.some(item => item.text === '不要保留旧版本只读。'), 'the opposite-polarity rule is not collateral damage');
+  assert.equal(polarity.instructions.some(item => item.text === '必须保留旧版本只读。'), false);
+  assert.equal(polarity.instructions.some(item => item.text.startsWith('撤销此前')), true);
+  assert.ok(polarity.supersededClaims.some(item => item.reason === 'retracted' && item.text === '必须保留旧版本只读。'));
+
+  const bg = '背景说明只是噪声。'.repeat(70);
+  const longBrief = run([
+    [1, 'user', `${bg}必须使用部署方案A。`],
+    [10, 'user', '撤销此前“必须使用部署方案A”的要求，改用部署方案B。'],
+  ]);
+  assert.equal(longBrief.instructions.some(item => item.text.endsWith('必须使用部署方案A。')), false, 'retracted constraint is also masked inside the long base brief');
+  assert.ok(longBrief.instructions.some(item => item.text.includes('[已撤回约束]')));
+  assert.ok(longBrief.supersededClaims.some(item => item.text === '必须使用部署方案A。' && item.reason === 'retracted'));
+
+  const padding = '背景说明只是噪声。'.repeat(55);
+  const longRetraction = `${padding}撤销此前“必须使用部署方案A”的要求，改用部署方案B。`;
+  assert.ok(longRetraction.length > 520);
+  const reasserted = run([
+    [1, 'user', '必须使用部署方案A。'],
+    [10, 'user', longRetraction],
+    [20, 'user', '必须使用部署方案A。'],
+  ]);
+  assert.deepEqual(reasserted.instructions.map(item => item.text), ['必须使用部署方案A。'], 'hashed superseder lineage survives a >520-char retraction message');
+  assert.ok(reasserted.supersededClaims.some(item => item.reason === 'retracted' && item.reactivatedBySeq === 20));
+  assert.ok(reasserted.supersededClaims.some(item => item.reason === 'reasserted'));
+
+  const split = run([
+    [1, 'user', '必须使用部署方案A。'],
+    [10, 'user', '撤销此前“必须使用部署方案A”的要求。改用部署方案B。'],
+    [20, 'user', '必须使用部署方案A。'],
+  ]);
+  assert.deepEqual(split.instructions.map(item => item.text), ['必须使用部署方案A。']);
+  assert.ok(split.supersededClaims.some(item => item.reason === 'reasserted'));
+
+  const decision = run([
+    [1, 'assistant', '最终决定采用方案B。'],
+    [2, 'user', '取消采用方案B的结论，改用方案A。'],
+  ]);
+  assert.equal(decision.decisions.length, 0);
+  assert.ok(decision.supersededClaims.some(item => item.kind === 'decision' && item.reason === 'retracted' && item.text === '最终决定采用方案B。'));
+  const selfSplit = run([
+    [1, 'assistant', '必须使用部署方案A。'],
+    [2, 'assistant', '撤销此前“必须使用部署方案A”的要求。改用部署方案B。'],
+    [3, 'assistant', '必须使用部署方案A。'],
+    [4, 'assistant', '必须使用部署方案B。'],
+  ]);
+  assert.deepEqual(selfSplit.decisions.map(item => item.text), ['必须使用部署方案B。'], 'assistant-authored decisions may retire only their own decision lineage');
+  assert.ok(selfSplit.supersededClaims.some(item => item.reason === 'reasserted' && item.text.includes('改用部署方案B')));
+  const clean = __test.sanitizeMemoryLedger(JSON.parse(JSON.stringify(reasserted)));
+  assert.deepEqual(clean.instructions.map(item => item.text), ['必须使用部署方案A。']);
+});
+
+await test('v1.3.0 review: landed outcomes survive while markdown audit verdicts and remaining-work snapshots are notes', () => {
+  const extract = text => {
+    const ev = { seq: 1, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text }] } } };
+    return __test.extractMemoryAnchors({ eventAt(seq) { return seq === 1 ? ev : undefined; } }, [1]);
+  };
+  const landed = [
+    '我先修复了登录 bug，并跑过测试。',
+    '我再跑了一遍回归，全部通过。',
+    '目前回归测试全部通过，发布 v1.3.0 完成。',
+    '本轮测试全部通过。',
+  ];
+  for (const text of landed) {
+    const batch = extract(text);
+    assert.ok(batch.completed.some(item => item.text.includes(text)), `real completion must stay completed: ${text}`);
+    assert.equal(batch.assistantNotes.length, 0, `landed outcome must not be demoted: ${text}`);
+  }
+  const noise = [
+    '**结论**：暂不放行 v1.3.0，还有 2 个 P1。',
+    '复审结论：可放行。',
+    '现在 94 项测试已通过，但还有 P2 未修。',
+    '目前已完成 85 项测试，但还有 3 个 P1。',
+    '没有剩余 P0/P1，建议放行 v1.3.0。',
+    '- **结论**：可放行。',
+  ];
+  for (const text of noise) {
+    const batch = extract(text);
+    assert.equal(batch.assistantNotes.length, 1, `process/audit verdict should be a low-trust note: ${text}`);
+    assert.equal(batch.completed.length, 0, `remaining-work snapshot is not completion: ${text}`);
+    assert.equal(batch.decisions.length, 0, `remaining-work snapshot is not a durable decision: ${text}`);
+  }
+});
+
+await test('v1.3.0 review: compiler/runner/test failures are captured, prose is rejected, structured JSON and truncation stay safe', () => {
+  const bash = (seq, text) => {
+    const call = { seq: seq - 1, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: `call-${seq}`, name: 'ops_bash', arguments: '{}' }] } } };
+    const result = { seq, type: 'tool/result', data: { message: { role: 'tool', callId: `call-${seq}`, content: [{ type: 'text', text }] } } };
+    return __test.extractMemoryAnchors({ eventAt(s) { return s === call.seq ? call : s === seq ? result : undefined; } }, [call.seq, seq]);
+  };
+  const real = [
+    'error[E0308]: mismatched types',
+    "src/main.c:3:5: error: expected ';' before '}' token",
+    'src/a.ts(1,1): error TS2322: Type is not assignable.',
+    './main.go:5:2: undefined: x',
+    '1 failed, 3 passed in 0.12s',
+    '--- FAIL: TestFoo (0.00s)',
+    '✖ failing tests:',
+    'ℹ fail 1',
+    'make: *** [Makefile:4: all] Error 1',
+    "The term 'foo' is not recognized as the name of a cmdlet.",
+    "'foo' is not recognized as an internal or external command,",
+    '✖ 3 problems (3 errors, 0 warnings)',
+    'npm error code ENOTFOUND',
+    'FAIL src/a.test.ts > does thing',
+    'AssertionError [ERR_ASSERTION]: expected 1 to equal 2',
+    'TypeError: Cannot read properties of undefined',
+    'Error: connect ECONNREFUSED 127.0.0.1:443',
+    'fatal: not a git repository',
+    'bash: line 1: foo: command not found',
+    'curl: (22) The requested URL returned error: 404',
+    'ERROR: Could not find a version that satisfies the requirement foo',
+    'FAILED tests/test_a.py::test_x - AssertionError',
+    'Process exited with code 137',
+    'EACCES: permission denied, open /root/x',
+    'Traceback (most recent call last):',
+    '  File "a.py", line 3, in <module>',
+    "ModuleNotFoundError: No module named 'foo'",
+  ];
+  for (const line of real) {
+    const batch = bash(10, line);
+    assert.equal(batch.errors.length, 1, `real failure should be captured: ${line} -> ${JSON.stringify(batch.errors)}`);
+  }
+  const prose = [
+    'The error code ENOENT means no such file or directory.',
+    'Fix ENOENT handling in loader (commit a1b2c3d)',
+    '  ✓ handles ENOENT gracefully',
+    '  ✔ parses permission denied error',
+    'docs: command not found errors are retried',
+    'PASS src/errors.test.ts (12 tests)',
+    'error: expected ; (example in docs)',
+    'git log: "fix: permission denied on windows"',
+    'README: if you see EACCES, chmod +x the file',
+    'All 12 error handling tests are green on the old runner.',
+  ];
+  for (const line of prose) {
+    const batch = bash(20, line);
+    assert.equal(batch.errors.length, 0, `prose/source/test name is not failure evidence: ${line} -> ${JSON.stringify(batch.errors)}`);
+  }
+  const json = bash(30, '{"timedOut":true}\n{"error":"EACCES permission denied"}\n{"timedOut":false}\n{"error":false}');
+  assert.equal(json.errors.length, 2, JSON.stringify(json.errors));
+  assert.ok(json.errors.some(item => item.text.includes('timedOut')));
+  assert.ok(json.errors.some(item => item.text.includes('EACCES')));
+  for (const name of ['pwsh', 'cmd', 'run']) {
+    const call = { seq: 41, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: `call-${name}`, name, arguments: '{}' }] } } };
+    const result = { seq: 42, type: 'tool/result', data: { message: { role: 'tool', callId: `call-${name}`, content: [{ type: 'text', text: 'error: failed to build' }] } } };
+    const batch = __test.extractMemoryAnchors({ eventAt(s) { return s === 41 ? call : s === 42 ? result : undefined; } }, [41, 42]);
+    assert.ok(batch.errors.some(item => item.text.includes('failed to build')), `${name} should be execution evidence`);
+  }
+  const unknown = { seq: 51, type: 'tool/result', data: { message: { role: 'tool', callId: 'not-in-this-fold', content: [{ type: 'text', text: 'AssertionError: real failure in harness' }] } } };
+  const unknownBatch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 51 ? unknown : undefined; } }, [51]);
+  assert.ok(unknownBatch.errors.some(item => item.text.includes('real failure in harness')), 'cross-fold unknown tool mapping still keeps strict failure evidence');
+  const readCall = { seq: 61, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'call-read', name: 'read', arguments: '{}' }] } } };
+  const readResult = { seq: 62, type: 'tool/result', data: { message: { role: 'tool', callId: 'call-read', content: [{ type: 'text', text: 'AssertionError: only a code excerpt' }] } } };
+  assert.equal(__test.extractMemoryAnchors({ eventAt(s) { return s === 61 ? readCall : s === 62 ? readResult : undefined; } }, [61, 62]).errors.length, 0);
+  const clipped = bash(70, `${'x'.repeat(300)} ENOENT ${'y'.repeat(300)}`);
+  assert.equal(clipped.errors.length, 1);
+  assert.equal(clipped.errors[0].verified, true);
+  const kept = __test.mergeMemoryLedger(__test.emptyMemoryLedger('error-clip'), clipped, { at: 1 });
+  assert.equal(kept.errors.length, 1);
+  assert.equal(kept.errors[0].text.includes('ENOENT'), false, 'the stored excerpt may lose the evidence marker after clipping');
+  assert.equal(__test.sanitizeMemoryLedger(JSON.parse(JSON.stringify(kept))).errors.length, 1, 'verified classification survives reload even when clipped text no longer re-matches');
+  const mixed = bash(80, 'TIDE_COMPACT_SELFTEST_OK version=1.2.2 passed=90 / TIDE_COMPACT_SELFTEST_OK version=1.2.0 passed=80');
+  assert.equal(mixed.completed.length, 0, 'a mixed-version log line is not an unambiguous current completion');
+  const dump = bash(90, '1097 7 tool TIDE_COMPACT_SELFTEST_OK version=1.2.2 passed=90\n- [seq 20 · 旧工具输出验证线索] TIDE_COMPACT_SELFTEST_OK version=1.2.2 passed=90');
+  assert.equal(dump.completed.length, 0, 'memory-card/ledger dump lines must not self-feed as new completions');
+});
+
+await test('v1.3.0 review: semver prereleases, same-version reruns, winner persistence, full notices and exact-rule deduplication', () => {
+  const base = { events: 1, counts: { checkpoints: 0 }, toolCounts: {} };
+  const done = (seq, text) => ({ seq, text, weight: 7, source: 'tool', verified: true });
+  const add = (ledger, completed, at) => __test.mergeMemoryLedger(ledger, { ...base, completed }, { at });
+  let ledger = add(__test.emptyMemoryLedger('prerelease'), [done(10, 'TIDE_COMPACT_SELFTEST_OK version=1.2.0 passed=80')], 1);
+  ledger = add(ledger, [done(20, 'TIDE_COMPACT_SELFTEST_OK version=1.2.0-rc.1 passed=81')], 2);
+  assert.deepEqual(ledger.completed.map(item => item.text), ['TIDE_COMPACT_SELFTEST_OK version=1.2.0 passed=80'], 'stable sorts above rc.1 even when rc arrives later');
+  ledger = add(__test.emptyMemoryLedger('rc-order'), [done(10, 'TIDE_COMPACT_SELFTEST_OK version=1.2.0-rc.2 passed=80')], 1);
+  ledger = add(ledger, [done(5, 'TIDE_COMPACT_SELFTEST_OK version=1.2.0-rc.10 passed=81')], 2);
+  assert.deepEqual(ledger.completed.map(item => item.text), ['TIDE_COMPACT_SELFTEST_OK version=1.2.0-rc.10 passed=81'], 'rc.10 sorts above rc.2 numerically');
+  ledger = add(__test.emptyMemoryLedger('generic'), [done(1, 'ALL_OK version=1.0.0 passed=5'), done(2, 'ALL_OK version=2.0.0 passed=9')], 1);
+  assert.equal(ledger.completed.length, 2);
+  assert.equal(ledger.supersededClaims.length, 0, 'unidentified bare OK markers are not comparable across tasks');
+
+  let same = add(__test.emptyMemoryLedger('same-version'), [done(10, 'TIDE_COMPACT_SELFTEST_OK version=1.3.0 passed=90')], 1);
+  const covered = new Set();
+  __test.renderMemoryAnchor(same, { maxChars: 5200, manifest: covered });
+  same = add(same, [done(20, 'TIDE_COMPACT_SELFTEST_OK version=1.3.0 passed=91')], 2);
+  const delta = __test.renderMemoryAnchor(same, { maxChars: 5200, coveredKeys: covered, visibleGenerations: [1], manifest: new Set() });
+  assert.ok(delta.includes('[已重跑更新 · 原验证 seq 10]') && delta.includes('同版本重跑结果取代'), delta);
+
+  let persistent = add(__test.emptyMemoryLedger('winners'), [done(1, 'TIDE_COMPACT_SELFTEST_OK version=1.0.0 passed=1')], 1);
+  persistent = add(persistent, [done(2, 'TIDE_COMPACT_SELFTEST_OK version=2.0.0 passed=2')], 2);
+  persistent = add(persistent, Array.from({ length: 130 }, (_, i) => done(100 + i, `已完成里程碑 filler-${i}`)), 3);
+  assert.equal(persistent.completed.some(item => item.text.includes('version=2.0.0')), false, 'filler legitimately evicts the active item');
+  for (let i = 0; i < 45; i += 1) {
+    const marker = `TIDE_ALT${i}_SELFTEST_OK`;
+    persistent = add(persistent, [done(1000 + i * 2, `${marker} version=1.0.0 passed=1`)], 100 + i * 2);
+    persistent = add(persistent, [done(1001 + i * 2, `${marker} version=2.0.0 passed=2`)], 101 + i * 2);
+  }
+  assert.equal(persistent.supersededClaims.some(item => item.family === 'selftest:TIDE_COMPACT_SELFTEST_OK'), false, 'history cap may drop the old family entry');
+  persistent = add(persistent, [done(5000, 'TIDE_COMPACT_SELFTEST_OK version=1.0.0 passed=1')], 500);
+  assert.equal(persistent.completed.some(item => item.text === 'TIDE_COMPACT_SELFTEST_OK version=1.0.0 passed=1'), false, 'persistent winner map prevents a late old version from reviving after history eviction');
+  assert.equal(persistent.versionWinners['selftest:TIDE_COMPACT_SELFTEST_OK'].version, '2.0.0');
+  persistent = add(persistent, [done(5001, 'TIDE_COMPACT_SELFTEST_OK version=2.0.0 passed=2')], 501);
+  assert.ok(persistent.completed.some(item => item.text === 'TIDE_COMPACT_SELFTEST_OK version=2.0.0 passed=2'));
+  const full = __test.renderMemoryAnchor(persistent, { maxChars: 5200, recallAvailable: true });
+  assert.ok(full.includes('已过时/已取代线索'));
+
+  let notice = add(__test.emptyMemoryLedger('full-notice'), [done(10, 'TIDE_COMPACT_SELFTEST_OK version=1.0.0 passed=1')], 1);
+  notice = add(notice, [done(20, 'TIDE_COMPACT_SELFTEST_OK version=1.1.0 passed=2')], 2);
+  const fullCard = __test.renderMemoryAnchor(notice, { maxChars: 5200, recallAvailable: true });
+  assert.ok(fullCard.includes('已过时/已取代线索') && fullCard.includes('[已取代 · 原验证 seq 10]') && fullCard.includes('1.1.0 取代'), 'full fallback states replacement even without a delta baseline');
+
+  const bg = '这里是背景说明。'.repeat(90);
+  const user = { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: `${bg}必须使用部署方案A。` }] } } };
+  const batch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 1 ? user : undefined; } }, [1]);
+  const brief = __test.mergeMemoryLedger(__test.emptyMemoryLedger('brief-dedup'), batch, { at: 1 });
+  const card = __test.renderMemoryAnchor(brief, { maxChars: 5200, recallAvailable: true });
+  assert.equal(card.split('必须使用部署方案A').length - 1, 1, 'promoted constraint is shown whole once; the long base brief is not duplicated at full length');
+});
+
+await test('v1.3.0 review: URL userinfo redaction preserves basic auth while dense URL lists stay linear', () => {
+  const cases = [
+    ['https://alice:ab/Sup3r@example.com/path', 'https://alice:[已脱敏]@example.com/path', 'Sup3r'],
+    ['https://:pass@example.com', 'https://:[已脱敏]@example.com', 'pass'],
+    ['redis://user:pa:ss@host', 'redis://user:[已脱敏]@host', 'pa:ss'],
+  ];
+  for (const [input, output, secret] of cases) {
+    const redacted = redactMemorySecrets(input);
+    assert.equal(redacted, output);
+    assert.equal(redacted.includes(secret), false);
+  }
+  const dense = JSON.stringify(Array.from({ length: 4000 }, () => 'https://example.com'));
+  const before = Date.now();
+  assert.equal(redactMemorySecrets(dense), dense);
+  assert.ok(Date.now() - before < 1000, 'dense URL lists are scanned linearly');
+  assert.equal(redactMemorySecrets('xapp-1-A0123456789-abcdefXYZ').includes('A0123456789'), false);
 });
 
 console.log(`\nTIDE_COMPACT_SELFTEST_OK version=${VERSION} passed=${passed}`);

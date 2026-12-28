@@ -1,4 +1,4 @@
-// dsh-tide-compact — client half (v1.2.2)
+// dsh-tide-compact — client half (v1.3.0)
 // Adds 「设置 → 潮汐压缩」: live switch, simple strategy levels, a read-only
 // status view and an explicit one-shot "compress before my next send" queue.
 // Host state: GET /tide-compact/state; POST toggle / compact.
@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const STATE_URL = '/tide-compact/state';
     const TOGGLE_URL = '/tide-compact/toggle';
     const COMPACT_URL = '/tide-compact/compact';
-    const VERSION_FALLBACK = '1.2.2';
+    const VERSION_FALLBACK = '1.3.0';
 
     const DICTS = {
       zh: {
