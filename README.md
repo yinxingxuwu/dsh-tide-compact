@@ -22,6 +22,7 @@
 - **审计加固（v1.2.2）**：修复 URL 基本认证脱敏正则在超长无空格字符串上的二次回溯（pre-step / recall 可被卡住）；凭据先在完整文本脱敏再截断，补 Slack、Cookie 多值、含空格引号值、空用户名 URL 等形态。fork / side / rewind 子会话从完整继承前缀重建账本，不再只回填最近 8 次折叠；没有本会话 mark 的父卡会回退为一张全量基线而不是永久 defer。约束/决定/完成/loop 显示最新直接 `seq`，重申标明原 seq；缺首行的引用卡、旧 delta 尾句和 `tide_recall` 输出不再被二次抽取。sanitize 强制执行所有上限，已分类的完成线索不会因截断丢关键词而在重载时消失；已关闭 loop 不被低信任检查点复活。设置页补全模型切换/溢出恢复仍继承官方的披露与实例版本。
 - **记忆信号质量（v1.3.0）**：助手/检查点的审计快照、候选修法和旧版本自测自述降为“助手过程笔记”，真实落地完成保留。错误/完成抽取按工具名与显式证据收窄，read/grep/web 的源码和散文不再污染；错误分类随账本持久化。验证/发布族按完整 semver（含 prerelease）只展示最新，旧结果留历史并在全量/增量卡说明取代或同版本重跑。用户可显式撤回旧约束/决定，助手只能撤回自己的决定，问句/条件/建议/双重否定不会误撤；重申链 A→B→A→B 用指纹保存，长 brief 同步遮蔽已撤回约束。预算优先当前待办/未完成/约束，明确约束最多 800 字，长 brief 不再重复整段；真实方括号状态行恢复抽取。另修复密集 URL 列表脱敏二次回溯并补 `xapp-`。不引入模型/embedding 冲突判断，宿主聊天卡 `compact` 标题仍不改。
 - **保留插件原阈值，只修计量（v1.3.2）**：Tide 默认 `thresholdRatio` 恢复并保持原来的 `0.62`，硬线与安全余量恢复原算法；轻量/标准/深度仍为 0.67 / 0.62 / 0.52。1M 窗口下软阈值 650,117、硬线 736,724。只保留计量修复：provider 返回真实 usage 后压力判定用官方 `totalTokens`，不再被保守字符加权提前触发；真实约 34 万（32%）不会压，到真实约 62% 才触发。官方 Basic 自己的 0.90 阈值未改动。
+- **原文召回补齐（v1.4.0）**：`tide_recall` 的 `seq` 模式在缺少 `eventAt` 时从 `snapshotEvents` / `readEvents` / `events` Map 回退读取；`query` 模式可搜独立 `tool/call` 事件的工具名和参数，继续排除 `tide_recall` 自身请求与回显。命中扫描只保留排序元数据，仅对最终显示的 top hits 重新生成清洗正文，降低大量命中时的常驻内存。完整正文仍先脱敏再截断；阈值、压缩策略和账本不变。
 - **阈值对齐官方计量（v1.3.1，已撤回）**：曾把 Tide 默认阈值改为 0.90 并调整硬线；用户要求插件阈值不要改，v1.3.2 已撤回阈值改动，只保留上述官方计量修复。
 
 ### 适合谁
@@ -135,6 +136,14 @@ original append-only session history.
 - **Threshold aligned to official usage (v1.3.1, withdrawn)** — briefly raised
   Tide's default to 0.90 and moved the hard line; withdrawn in v1.3.2 at the
   operator's request, keeping only the official-meter fix above.
+- **Recall completeness and memory (v1.4.0)** — `tide_recall` seq mode falls
+  back to `snapshotEvents` / `readEvents` / an events Map when `eventAt` is not
+  available. Query mode now searches standalone `tool/call` names and
+  arguments while still excluding `tide_recall` requests and echoed results.
+  The hit sweep retains ranking metadata only and materializes cleaned bodies
+  just for the final displayed hits, avoiding a full body per match in memory.
+  Full redaction-before-cap behavior is unchanged; threshold, compaction policy
+  and ledger state are untouched.
 
 ### UI wording note (v1.2.1 / v1.2.2)
 

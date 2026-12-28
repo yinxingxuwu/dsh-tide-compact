@@ -321,7 +321,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.3.2');
+  assert.equal(VERSION, '1.4.0');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -2314,6 +2314,38 @@ await test('v0.6 recall reads original history read-only: exact seq, literal key
   assert.equal(s.surface.nodes.length, seqs.length);
 });
 
+await test('v1.4 recall falls back across log views, searches standalone tool/call events, and excludes recall calls', async () => {
+  const events = [
+    { seq: 10, type: 'tool/call', data: { callId: 'real-call', name: 'ops_bash', arguments: '{"command":"echo STANDALONE_TOOL_ARG_UNIQUE"}' } },
+    { seq: 11, type: 'tool/call', data: { callId: 'recall-call', name: 'tide_recall', arguments: '{"query":"STANDALONE_TOOL_ARG_UNIQUE"}' } },
+    { seq: 12, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'later note without the marker' }] } } },
+  ];
+  const snapshotOnly = {
+    seq: 13,
+    snapshotEvents(fromSeq = 0, endExclusive = 13) {
+      return events.filter(event => event.seq >= fromSeq && event.seq < endExclusive);
+    },
+  };
+  const exact = await __test.recallSessionHistory(snapshotOnly, { seq: 10, max_chars: 1000 });
+  assert.equal(exact.ok, true);
+  assert.equal(exact.mode, 'seq');
+  assert.ok(exact.text.includes('[tool/call · tool-call]'));
+  assert.ok(exact.text.includes('[tool-call ops_bash]') && exact.text.includes('STANDALONE_TOOL_ARG_UNIQUE'));
+  const found = await __test.recallSessionHistory(snapshotOnly, { query: 'STANDALONE_TOOL_ARG_UNIQUE', limit: 10, max_chars: 2000 });
+  assert.equal(found.ok, true);
+  assert.equal(found.matchCount, 1, 'standalone tool/call is searchable; tide_recall request is not echoed');
+  assert.ok(found.text.includes('seq 10') && found.text.includes('ops_bash'));
+  assert.ok(!found.text.includes('seq 11') && !found.text.includes('tide_recall'));
+  assert.equal((await __test.recallSessionHistory(snapshotOnly, { seq: 99 })).ok, false);
+
+  const mapOnly = { events: new Map(events.map(event => [event.seq, event])), seq: 13 };
+  const mapExact = await __test.recallSessionHistory(mapOnly, { seq: 10, max_chars: 1000 });
+  assert.equal(mapExact.ok, true);
+  assert.ok(mapExact.text.includes('STANDALONE_TOOL_ARG_UNIQUE'));
+  const mapQuery = await __test.recallSessionHistory(mapOnly, { query: 'STANDALONE_TOOL_ARG_UNIQUE', max_chars: 2000 });
+  assert.equal(mapQuery.matchCount, 1);
+});
+
 await test('v0.6 tide_recall tool registers optional, renders bounded text, is read-only, and failures never harm the guard', async () => {
   const h = makeHarness({ withTools: true, types: alternating(4), tokens: [100, 20, 30, 40, 20] });
   try {
@@ -2367,7 +2399,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.3.2');
+    assert.equal(status.version, '1.4.0');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);

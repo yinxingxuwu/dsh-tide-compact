@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.4.0 - 2026-12-28
+
+Recall completeness and memory patch. No threshold, compaction-policy or
+ledger-shape change.
+
+- **Seq fallback.** `recallSessionHistory({ seq })` still prefers `eventAt`,
+  but falls back to the same read-only `historyEvents` views as query mode
+  (`snapshotEvents`, `readEvents`, or an events Map). Wrappers/test doubles
+  without `eventAt` can now read an original event by seq instead of being
+  told it is missing.
+- **Standalone tool/call search.** Query mode indexes standalone `tool/call`
+  events by tool name and arguments, including case-insensitive path/identifier
+  lookup. `tide_recall` calls and their echoed results remain excluded;
+  credential-shaped values are redacted before the 200k event cap.
+- **Lazy hit materialization.** The sweep keeps only `{ev, score, first}`
+  metadata for every matching event. Only the final top `limit` hits reload
+  and clean their bodies for snippet rendering, avoiding retention of a full
+  cleaned copy for every hit on large sessions.
+- Backend suite passes 100 checks (new standalone tool/call + snapshot/Map seq
+  fallback test); live/release clients and real DSH 0.4.0-rc.1 compatibility
+  are rerun before release.
+
 ## 1.3.2 - 2026-12-28
 
 Keep Tide's original threshold; keep only the usage-meter fix.
