@@ -1,4 +1,4 @@
-# dsh-tide-compact v1.3.1 — window-aware, fail-closed context compaction for DSH.
+# dsh-tide-compact v1.3.2 — window-aware, fail-closed context compaction for DSH.
 #
 # This bundle inserts the Host plugin (guard, routes, /tide, working memory and
 # UI) and replaces the isolated compaction provider in the shipped `standard`
@@ -10,7 +10,7 @@
       config:
         enabled: true
         dryRun: true
-        thresholdRatio: 0.90
+        thresholdRatio: 0.62
         safetyRatio: 0.07
         retainRatio: 0.16
         summaryInputRatio: 0.52

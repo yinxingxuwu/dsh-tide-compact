@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.2 - 2026-12-28
+
+Keep Tide's original threshold; keep only the usage-meter fix.
+
+- **Restored plugin threshold.** After operator feedback, Tide's default
+  `thresholdRatio` is back to 0.62 (the 1.3.1 0.90 change is withdrawn), and
+  `computeBudget` restores the original hard line `messageBudget - safety`
+  (1M window with 256k reserve: threshold 650,117, hard 736,724; strength
+  presets 0.67 / 0.62 / 0.52). The official DSH Basic 0.90 threshold was never
+  modified.
+- **Kept the official-meter fix.** Once the provider returns real usage,
+  pressure uses `totalTokens` alone instead of `max(rawTotal, weightedTotal)`;
+  the conservative character estimate stays as pre-meter fallback, diagnostic
+  and range-selection weight. So ~340k real tokens (32%) no longer look like
+  650k; compaction occurs at the plugin's original ~62% real usage.
+- Backend suite passes 99 checks on live/release; clients and real DSH
+  0.4.0-rc.1 compatibility are rerun before release. 1.3.1 is superseded.
+
 ## 1.3.1 - 2026-12-28
 
 Threshold-alignment patch. No memory or UI policy change.

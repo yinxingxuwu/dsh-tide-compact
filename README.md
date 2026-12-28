@@ -21,7 +21,8 @@
 - **旧卡可叠增量，但不重复灌账（v1.2）**：折叠进来的 Tide 检查点、完整记忆卡和增量卡不会再被自己当成新事实二次抽取。旧卡仍可见时只补“尚未完整显示或状态已更新”的条目；覆盖按实际渲染指纹累计，紧预算漏掉的条目、重开的同句待办、再次完成和具体关闭的旧待办都不会被水位永久压掉。`tide_recall` 支持 rc.5 的 `seq 0`，按实际容量如实显示命中数，并在截取片段前脱敏整段凭据形态。
 - **审计加固（v1.2.2）**：修复 URL 基本认证脱敏正则在超长无空格字符串上的二次回溯（pre-step / recall 可被卡住）；凭据先在完整文本脱敏再截断，补 Slack、Cookie 多值、含空格引号值、空用户名 URL 等形态。fork / side / rewind 子会话从完整继承前缀重建账本，不再只回填最近 8 次折叠；没有本会话 mark 的父卡会回退为一张全量基线而不是永久 defer。约束/决定/完成/loop 显示最新直接 `seq`，重申标明原 seq；缺首行的引用卡、旧 delta 尾句和 `tide_recall` 输出不再被二次抽取。sanitize 强制执行所有上限，已分类的完成线索不会因截断丢关键词而在重载时消失；已关闭 loop 不被低信任检查点复活。设置页补全模型切换/溢出恢复仍继承官方的披露与实例版本。
 - **记忆信号质量（v1.3.0）**：助手/检查点的审计快照、候选修法和旧版本自测自述降为“助手过程笔记”，真实落地完成保留。错误/完成抽取按工具名与显式证据收窄，read/grep/web 的源码和散文不再污染；错误分类随账本持久化。验证/发布族按完整 semver（含 prerelease）只展示最新，旧结果留历史并在全量/增量卡说明取代或同版本重跑。用户可显式撤回旧约束/决定，助手只能撤回自己的决定，问句/条件/建议/双重否定不会误撤；重申链 A→B→A→B 用指纹保存，长 brief 同步遮蔽已撤回约束。预算优先当前待办/未完成/约束，明确约束最多 800 字，长 brief 不再重复整段；真实方括号状态行恢复抽取。另修复密集 URL 列表脱敏二次回溯并补 `xapp-`。不引入模型/embedding 冲突判断，宿主聊天卡 `compact` 标题仍不改。
-- **阈值对齐官方计量（v1.3.1）**：修复“真实占用才 32% 就压缩”的根因：Tide 的保守字符加权把约 34 万真实 token 估成约 65 万，提前撞上 62% 阈值。现在 provider 返回真实 usage 后，压力判定只认官方 `totalTokens`；加权估量仅用于首次计量前兜底、诊断和范围选择。默认阈值对齐官方 Basic 的 `0.90`，硬线改为窗口减安全余量，当前 1M 窗口下为 943,718 / 975,176；轻量/标准/深度为 0.95 / 0.90 / 0.756。保留尾部与摘要范围仍按输出预留后的消息预算计算，其余策略不变。
+- **保留插件原阈值，只修计量（v1.3.2）**：Tide 默认 `thresholdRatio` 恢复并保持原来的 `0.62`，硬线与安全余量恢复原算法；轻量/标准/深度仍为 0.67 / 0.62 / 0.52。1M 窗口下软阈值 650,117、硬线 736,724。只保留计量修复：provider 返回真实 usage 后压力判定用官方 `totalTokens`，不再被保守字符加权提前触发；真实约 34 万（32%）不会压，到真实约 62% 才触发。官方 Basic 自己的 0.90 阈值未改动。
+- **阈值对齐官方计量（v1.3.1，已撤回）**：曾把 Tide 默认阈值改为 0.90 并调整硬线；用户要求插件阈值不要改，v1.3.2 已撤回阈值改动，只保留上述官方计量修复。
 
 ### 适合谁
 
@@ -123,15 +124,17 @@ original append-only session history.
   filtered. Dense URL credential lists are linear and Slack `xapp-` tokens are
   redacted. No model/embedding conflict judge is added; the host chat
   `compact` title remains untouched.
-- **Threshold aligned to official usage (v1.3.1)** — once the provider
-  reports real usage, pressure decisions use that `totalTokens` meter only;
-  the conservative weighted character estimate remains a pre-meter fallback,
-  diagnostic and range-selection input. The old max(raw, weighted) rule made
-  roughly 340k real tokens look like 650k and compact around a displayed 32%.
-  The default threshold now matches DSH Basic's 0.90 window fraction, with the
-  hard line at the window minus the safety reserve (943,718 / 975,176 on a
-  1,048,576-token window). Light/standard/deep are 0.95 / 0.90 / 0.756;
-  tail/summary budgets still use the output-reserved message budget.
+- **Keep the plugin threshold; fix only the meter (v1.3.2)** — Tide's default
+  `thresholdRatio` is restored and kept at its original 0.62, with the original
+  hard-line/safety arithmetic. Light/standard/deep remain 0.67 / 0.62 / 0.52;
+  on a 1M window the soft threshold is 650,117 and the hard line 736,724. The
+  official-usage fix stays: once the provider reports real usage, pressure uses
+  `totalTokens` only and is no longer triggered early by the conservative
+  character estimate. ~340k real tokens (32%) does not compact; it triggers at
+  ~62% real usage. DSH Basic's own 0.90 threshold is untouched.
+- **Threshold aligned to official usage (v1.3.1, withdrawn)** — briefly raised
+  Tide's default to 0.90 and moved the hard line; withdrawn in v1.3.2 at the
+  operator's request, keeping only the official-meter fix above.
 
 ### UI wording note (v1.2.1 / v1.2.2)
 
