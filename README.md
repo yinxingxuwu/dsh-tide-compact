@@ -24,6 +24,7 @@
 - **保留插件原阈值，只修计量（v1.3.2）**：Tide 默认 `thresholdRatio` 恢复并保持原来的 `0.62`，硬线与安全余量恢复原算法；轻量/标准/深度仍为 0.67 / 0.62 / 0.52。1M 窗口下软阈值 650,117、硬线 736,724。只保留计量修复：provider 返回真实 usage 后压力判定用官方 `totalTokens`，不再被保守字符加权提前触发；真实约 34 万（32%）不会压，到真实约 62% 才触发。官方 Basic 自己的 0.90 阈值未改动。
 - **原文召回补齐（v1.4.0）**：`tide_recall` 的 `seq` 模式在缺少 `eventAt` 时从 `snapshotEvents` / `readEvents` / `events` Map 回退读取；`query` 模式可搜独立 `tool/call` 事件的工具名和参数，继续排除 `tide_recall` 自身请求与回显。命中扫描只保留排序元数据，仅对最终显示的 top hits 重新生成清洗正文，降低大量命中时的常驻内存。完整正文仍先脱敏再截断；阈值、压缩策略和账本不变。
 - **历史回填可续跑 + 本地化诊断（v1.5.0）**：旧会话/新装 Tide 不再只回填最近 8 笔 native compaction，改为按时间从最旧开始、每步最多 `nativeBackfillBatchSize`（默认 8）笔，未完成的下次继续，直到全部导入；不跳过、不伪造水位、不一次载入全部历史。英文面板为 degraded/native-pending/fallback/blocked 生成英文摘要并翻译停止原因，不再漏后端中文；中文面板保持原文。阈值仍 0.62，账本结构不变。
+- **旧线索分层 + checkpoint 提纯（v1.6.0）**：`staleClueAgeEvents`（默认6000）后，未直接重申的普通决定/未完成/低权重用户请求从活跃区移到“旧线索”末尾，只降展示优先级，不删、不判失效；明确用户约束永不年龄降级，直接重申会回到活跃。checkpoint 只回收显式决定/规则/根因，结果叙述、进度统计、系统提醒不再进 decisions，旧账本幂等迁入 notes。修复“结论：保留…”误判。依据 Bjork 双强度/Tulving 可得性、Zep 双时间“有效性不由新近决定”、Generative Agents 的 recency-only 排序与 MemoryBank 的重申增强，不引入概率遗忘/LLM/embedding。
 - **阈值对齐官方计量（v1.3.1，已撤回）**：曾把 Tide 默认阈值改为 0.90 并调整硬线；用户要求插件阈值不要改，v1.3.2 已撤回阈值改动，只保留上述官方计量修复。
 
 ### 适合谁
@@ -153,6 +154,21 @@ original append-only session history.
   localized summaries for degraded, native-pending, fallback-ok and blocked
   states and maps stop codes to readable English instead of leaking backend
   Chinese diagnostics. Chinese rendering is unchanged; threshold stays 0.62.
+- **Aged retrieval demotion + checkpoint precision (v1.6.0)** — after
+  `staleClueAgeEvents` (default 6000, range 1000–50000), ordinary decisions,
+  open loops and low-weight user requests that were not directly restated move
+  from the active area to a final "old clues" section. This is retrieval
+  priority only: rows, seq and recall remain, explicit user constraints never
+  age out, and direct restatement restores the active display. Distinct
+  `aged:` coverage keys let a delta disclose the move once. Checkpoint prose
+  contributes only explicit decision/rule/root-cause sentences; outcomes,
+  progress statistics and quoted reminders no longer become durable decisions,
+  and legacy rows migrate idempotently into low-trust notes. Also fixes the
+  broad process regex that swallowed "结论：保留…". Grounded in storage versus
+  retrieval strength (Bjork), availability versus accessibility (Tulving),
+  temporal validity that does not expire merely because it is old, recency as
+  one ranking signal, and restatement-based reinforcement; no probabilistic
+  forgetting, LLM or embeddings. Threshold stays 0.62.
 
 ### UI wording note (v1.2.1 / v1.2.2)
 

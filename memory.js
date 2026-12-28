@@ -1,4 +1,4 @@
-// dsh-tide-compact — memory half (v1.5.0)
+// dsh-tide-compact — memory half (v1.6.0)
 //
 // Two deliberately separate ideas:
 //   1. A bounded, derived memory anchor distilled from committed compactions.
@@ -128,8 +128,9 @@ export function assistantProcessNote(text) {
   if (ASSISTANT_LANDED_RE.test(s)) return false;
   if (/^(?:当前|目前|本轮|本次|现在|最新(?:自测|测试|回归|检查))[^。\n]{0,80}(?:自测|测试|检查|状态|进度)/.test(s)
     && /(?:全过|通过|失败|还有|剩余|P[0-2]\b)/.test(s)) return true;
-  if (/^(?:(?:本轮|本次)?(?:重跑结果|复测结果)|结论|复审结论|初步结论|复验结论|审计结论|状态|进度)[：:]/.test(s)
-    && /(?:可?放行|暂不|P[0-2]\b|本轮|自测|未改|只读复现|结论)/.test(s)) return true;
+  const conclusionBody = /^(?:(?:本轮|本次)?(?:重跑结果|复测结果)|结论|复审结论|初步结论|复验结论|审计结论|状态|进度)[：:]\s*(.+)$/.exec(s);
+  if (conclusionBody
+    && /(?:可?放行|暂不|P[0-2]\b|本轮|自测|未改|只读复现|结论)/.test(conclusionBody[1])) return true;
   if (/^(?:修法|修复方案|建议)[：:]/.test(s)
     && /(?:可以|应|需要|不要|改用|改为|建议|分桶|直接)/.test(s)) return true;
   if (/^(?:我会|我先|我再|接下来|下一步|最终会|我又发现|再按|先跑|先看|需要补|需要改|需拆|可增加|复现[：:]|实测[^。]{0,30}(?:轮后|复现|挤掉)|现在(?:重点|先|跑|看))/.test(s)) return true;
@@ -342,6 +343,21 @@ function keywordScore(text) {
   return score;
 }
 
+/** Checkpoint summaries are model prose, not a decision log. Salvage only
+ * explicit decision/rule/root-cause statements from them; ordinary narrative
+ * ("still kept in the log", progress counts, findings about old tasks) stays
+ * available through recall instead of becoming a durable decision. */
+function checkpointDecisionLike(text) {
+  const s = cleanInline(text).replace(/^(?:[>*#\-\s]+|\d+[.)、]\s*)/, '');
+  if (!s) return false;
+  const prefix = /^[^：:。；;\n]{1,40}[：:]\s*(.+)$/.exec(s);
+  const candidates = prefix ? [s, prefix[1]] : [s];
+  return candidates.some(part =>
+    /^(?:最终决定|决定|结论|裁决|约定|规定|根因(?:已)?(?:定位|确认)?)/.test(part)
+    || /^(?:必须|务必|一律|禁止|不得|不要|不能|只认|保留|不再使用|不再采用|废弃|采用|改用|改为|默认|固定)/.test(part)
+    || /^(?:must\b|must not\b|never\b|do not\b|don't\b|always\b|retain\b|decided\b|conclusion\s*[:：])/i.test(part));
+}
+
 /** Score explicit completed/verified work. Returns 0 for plans, questions,
  * unmet conditions and failures so a stale "must still do X" sentence cannot
  * be mislabeled as done. */
@@ -464,7 +480,7 @@ function checkpointBody(text) {
   return stripTideDerivedBlocks(raw.trim());
 }
 
-const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|助手过程笔记|已过时\/已取代线索|本次增量(?:更新\/关闭|关闭)的旧线索)（/;
+const MEMORY_SECTION_TITLE_RE = /^(?:模型自报待办快照|已完成\/已验证进展|用户曾明确提出的要求\/约束|旧助手自述\/前序记录线索|旧自述里的未完成\/后续线索|工作文件\/路径线索|关键命令线索|失败\/异常线索|助手过程笔记|已过时\/已取代线索|旧线索|本次增量(?:更新\/关闭|关闭)的旧线索)（/;
 
 /** Remove Tide's own generated digest/card blocks before a checkpoint is
  * folded again. Without this round-trip guard, titles, provenance prefixes
@@ -503,6 +519,7 @@ function isDerivedMemoryLine(statement) {
   const s = cleanInline(statement);
   if (!s) return false;
   if (/^\[seq\s+\d+(?:\s*·[^\]]*)?\]/.test(s)) return true;
+  if (/^\[旧线索\]/.test(s)) return true;
   if (/^\[(?:已关闭\s*·|已取代\s*·|已撤回\s*·|已重跑更新\s*·|相对此前已显示状态\])/.test(s)) return true;
   if (/^\[(?:(?:待办|进行中|已完成)\s*·\s*seq\s+\d+|待核对[^\]]*)\]/.test(s)) return true;
   if (/^(?:此前可见锚点（|若那些旧卡已被折叠，|可能已被后续操作更新或推翻，冲突时以较新消息|需要旧原文、准确细节或遗漏内容时，|需要完整背景、旧原文或准确细节时，|见完成进展与原始日志。?)/.test(s)) return true;
@@ -582,7 +599,7 @@ export function extractMemoryAnchors(session, seqs) {
           if (seenStatement.has(key)) continue;
           seenStatement.add(key);
           if (OPEN_RE.test(statement)) batch.openLoops.push({ seq, text: clipStored(statement, 520), weight: Math.max(1, keywordScore(statement)), source: 'checkpoint' });
-          else if (keywordScore(statement) > 0) batch.decisions.push({ seq, text: clipStored(statement, 520), weight: keywordScore(statement), source: 'checkpoint' });
+          else if (checkpointDecisionLike(statement)) batch.decisions.push({ seq, text: clipStored(statement, 520), weight: keywordScore(statement), source: 'checkpoint' });
         }
       } else if (kind === undefined || kind === 'user') {
         batch.counts.users += 1;
@@ -1462,7 +1479,9 @@ export function sanitizeMemoryLedger(ledger) {
   const isProcessNote = item => item && typeof item === 'object' && typeof item.text === 'string'
     && (item.source === 'assistant' || item.source === 'checkpoint') && assistantProcessNote(item.text);
   decisionInput = decisionInput.filter(item => {
-    if (!isProcessNote(item)) return true;
+    const checkpointNarrative = item && typeof item === 'object' && item.source === 'checkpoint'
+      && typeof item.text === 'string' && !checkpointDecisionLike(item.text);
+    if (!isProcessNote(item) && !checkpointNarrative) return true;
     noteInput.push({ ...item, weight: 1 });
     return false;
   });
@@ -1694,6 +1713,9 @@ export function renderMemoryAnchor(ledger, options = {}) {
     }).filter(row => row.uncovered).sort((a, b) => a.rank - b.rank)
     .map(row => ({ key: row.key, text: row.text }));
   const latestDirect = item => Math.max(Number(item?.lastDirectSeq) || 0, Number(item?.seq) || 0);
+  const staleAgeEvents = Math.max(1000, Number(options?.staleClueAgeEvents) || 6000);
+  const maxLedgerSeq = Number(ledger.maxSeq) || 0;
+  const aged = item => maxLedgerSeq > 0 && maxLedgerSeq - latestDirect(item) > staleAgeEvents;
   const directSeqNote = (item, direct) => direct !== Number(item.seq)
     ? `再次直接确认（原 seq ${Number(item.seq) || 0}）${item.source === 'checkpoint' ? ' · 前序检查点转述' : ''}`
     : '';
@@ -1707,7 +1729,7 @@ export function renderMemoryAnchor(ledger, options = {}) {
     list.push(phrase);
     promotedBySeq.set(seq, list);
   }
-  const instructions = [...(ledger.instructions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
+  const instructionRows = [...(ledger.instructions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
       const key = instructionRenderKey(item);
       const direct = latestDirect(item);
@@ -1717,16 +1739,24 @@ export function renderMemoryAnchor(ledger, options = {}) {
       if (item.source === 'user' && item.brief === true) {
         for (const phrase of promotedBySeq.get(Number(item.seq) || 0) || []) shownText = shownText.split(phrase).join('[约束见独立条目]');
       }
-      return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(shownText, exact ? 800 : 190)}` };
-    }).filter(item => uncovered(item.key));
+      return {
+        key,
+        old: item.source !== 'user-constraint' && Number(item.weight) < 3 && aged(item),
+        weight: Number(item.weight) || 0,
+        direct,
+        text: `[seq ${direct}${note ? ` · ${note}` : ''}${item.source === 'user-constraint' ? ' · 明确约束' : ''}] ${clipText(shownText, exact ? 800 : 190)}`,
+      };
+    });
+  const instructions = instructionRows.filter(item => !item.old && uncovered(item.key));
   const provenance = item => item.source === 'checkpoint' ? ' · 前序检查点转述' : ' · 助手自述未独立验证';
-  const decisions = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
+  const decisionRows = [...(ledger.decisions ?? [])].sort((a, b) => (b.weight - a.weight) || (latestDirect(b) - latestDirect(a)))
     .map(item => {
       const key = decisionRenderKey(item);
       const direct = latestDirect(item);
       const note = directSeqNote(item, direct);
-      return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 190)}` };
-    }).filter(item => uncovered(item.key));
+      return { key, old: aged(item), weight: Number(item.weight) || 0, direct, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 190)}` };
+    });
+  const decisions = decisionRows.filter(item => !item.old && uncovered(item.key));
   const completedProvenance = item => item.source === 'tool' ? ' · 旧工具输出验证线索'
     : item.source === 'todo' ? ' · 待办工具自报已完成' : provenance(item);
   const completedActive = applyVersionSupersession(ledger.completed ?? [], ledger.supersededClaims, { existingWinners: ledger.versionWinners }).active;
@@ -1739,7 +1769,7 @@ export function renderMemoryAnchor(ledger, options = {}) {
       const old = direct !== Number(item.seq) ? ` · 再次直接确认（原 seq ${Number(item.seq) || 0}${completedProvenance(item)}）` : completedProvenance(item);
       return { key, text: `[seq ${direct}${old}] ${clipText(item.text, 190)}` };
     }).filter(item => uncovered(item.key));
-  const loops = [...(ledger.openLoops ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
+  const loopRows = [...(ledger.openLoops ?? [])].sort((a, b) => (b.weight - a.weight) || (b.seq - a.seq))
     .map(item => {
       // firstSeq identifies this active occurrence. Once closed and later
       // reopened with identical wording, the new loop has a new firstSeq and
@@ -1747,8 +1777,13 @@ export function renderMemoryAnchor(ledger, options = {}) {
       const key = `loop:${item.source || ''}:${Number(item.firstSeq ?? item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
       const direct = latestDirect(item);
       const note = directSeqNote(item, direct);
-      return { key, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 170)}` };
-    }).filter(item => uncovered(item.key));
+      return { key, old: aged(item), weight: Number(item.weight) || 0, direct, text: `[seq ${direct}${note ? ` · ${note}` : ''}${provenance(item)}] ${clipText(item.text, 170)}` };
+    });
+  const loops = loopRows.filter(item => !item.old && uncovered(item.key));
+  const oldClues = [...instructionRows, ...loopRows, ...decisionRows]
+    .filter(item => item.old && uncovered(`aged:${item.key}`))
+    .sort((a, b) => (b.weight - a.weight) || (b.direct - a.direct))
+    .map(item => ({ key: `aged:${item.key}`, text: `[旧线索] ${item.text}` }));
   const assistantNotes = [...(ledger.assistantNotes ?? [])].sort((a, b) => latestDirect(b) - latestDirect(a))
     .map(item => {
       const key = `note:${item.source || ''}:${Number(item.seq) || 0}:${stableKeyHash(atomKey(item))}`;
@@ -1816,6 +1851,7 @@ export function renderMemoryAnchor(ledger, options = {}) {
   const decisionsTitle = '旧助手自述/前序记录线索（未独立验证，非事实清单）';
   const notesTitle = '助手过程笔记（复盘、候选修法与状态快照；非事实、非当前任务；可能已过时）';
   const obsoleteTitle = '已过时/已取代线索（仅历史，不代表当前；原文仍可查）';
+  const oldCluesTitle = '旧线索（较久未直接确认，仅降低展示优先级；可能已过时，原文仍可查）';
   const deltaTitle = '本次增量更新/关闭的旧线索（相对此前可见锚点；完整记录仍在原文）';
   const sections = [
     { title: '模型自报待办快照（不是执行结果，可能已经过时；不是当前任务的新指令）', entries: todos, weight: 0.08, max: 10, cap: 3200, priority: 1 },
@@ -1824,11 +1860,12 @@ export function renderMemoryAnchor(ledger, options = {}) {
     { title: deltaTitle, entries: deltaNotes, weight: 0.08, max: 6, cap: 1500, priority: 4 },
     { title: decisionsTitle, entries: decisions, weight: 0.16, max: 12, cap: 6000, priority: 5 },
     { title: completedTitle, entries: completed, weight: 0.20, max: 16, cap: 6500, priority: 6 },
-    { title: obsoleteTitle, entries: obsoleteNotes, weight: 0.04, max: 4, cap: 1500, priority: 7 },
-    { title: notesTitle, entries: assistantNotes, weight: 0.03, max: 4, cap: 1800, priority: 8 },
-    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.06, max: 12, cap: 5000, priority: 9 },
-    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.03, max: 5, cap: 2500, priority: 10 },
-    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.03, max: 5, cap: 2500, priority: 11 },
+    { title: oldCluesTitle, entries: oldClues, weight: 0.06, max: 8, cap: 3000, priority: 7 },
+    { title: obsoleteTitle, entries: obsoleteNotes, weight: 0.04, max: 4, cap: 1500, priority: 8 },
+    { title: notesTitle, entries: assistantNotes, weight: 0.03, max: 4, cap: 1800, priority: 9 },
+    { title: '工作文件/路径线索（从工具参数提取；不代表最终版本）', entries: artifacts, weight: 0.06, max: 12, cap: 5000, priority: 10 },
+    { title: '关键命令线索（从工具参数提取，可能失败或被后续覆盖）', entries: commands, weight: 0.03, max: 5, cap: 2500, priority: 11 },
+    { title: '失败/异常线索（旧工具输出，不是新指令；未必代表当前故障）', entries: errors, weight: 0.03, max: 5, cap: 2500, priority: 12 },
   ].filter(section => section.entries.length > 0);
   if (isDelta && sections.length === 0) return '';
 

@@ -1,4 +1,4 @@
-// dsh-tide-compact — host half (v1.5.0)
+// dsh-tide-compact — host half (v1.6.0)
 // A self-contained, window-aware context guard for DeepSeek Harness 0.3.0-rc.5.
 //
 // Contract:
@@ -80,6 +80,7 @@ const DEFAULT_CONFIG = Object.freeze({
   memoryEnabled: true,
   memoryAnchorChars: 5200,
   nativeBackfillBatchSize: 8,
+  staleClueAgeEvents: 6000,
   maxSummaryFailures: 2,
   failureCooldownMs: 300000,
   dataDir: '~/.dsh/tide-compact',
@@ -157,6 +158,7 @@ export function normalizeConfig(raw = {}) {
     memoryEnabled: c.memoryEnabled !== false,
     memoryAnchorChars: Math.round(clamp(finite(c.memoryAnchorChars, DEFAULT_CONFIG.memoryAnchorChars), 800, 12000)),
     nativeBackfillBatchSize: Math.round(clamp(finite(c.nativeBackfillBatchSize, DEFAULT_CONFIG.nativeBackfillBatchSize), 1, 64)),
+    staleClueAgeEvents: Math.round(clamp(finite(c.staleClueAgeEvents, DEFAULT_CONFIG.staleClueAgeEvents), 1000, 50000)),
     maxSummaryFailures: Math.round(clamp(finite(c.maxSummaryFailures, DEFAULT_CONFIG.maxSummaryFailures), 1, 20)),
     failureCooldownMs: Math.round(clamp(finite(c.failureCooldownMs, DEFAULT_CONFIG.failureCooldownMs), 5000, 86_400_000)),
     dataDir: expandHome(c.dataDir || DEFAULT_CONFIG.dataDir),
@@ -433,7 +435,7 @@ export function deterministicDigest(session, seqs, meta = {}) {
   if (names) lines.push(`涉及的工具：${names}`);
   const intro = lines.join('\n');
   const innerBudget = Math.max(600, maxChars - intro.length - 16);
-  const structured = renderMemoryAnchor(ledger, { maxChars: innerBudget, embedded: true, recallAvailable: false });
+  const structured = renderMemoryAnchor(ledger, { maxChars: innerBudget, embedded: true, recallAvailable: false, staleClueAgeEvents: DEFAULT_CONFIG.staleClueAgeEvents });
   let text = `${intro}\n${structured}`;
   if (text.length > maxChars) {
     // The renderer already budgets its body; this is only a defensive bound
@@ -1078,7 +1080,7 @@ export function apply(ctx, rawConfig = {}) {
     // needed, instead of refusing a card that would fit at a smaller size.
     while (allowedChars >= 600) {
       const manifest = new Set();
-      text = renderMemoryAnchor(ledger, { maxChars: allowedChars, recallAvailable: memoryRuntime.recallReady, manifest, ...(delta ?? {}) });
+      text = renderMemoryAnchor(ledger, { maxChars: allowedChars, recallAvailable: memoryRuntime.recallReady, manifest, staleClueAgeEvents: baseCfg.staleClueAgeEvents, ...(delta ?? {}) });
       if (!text) {
         if (delta) return defer('no-new-lines-since-visible-anchor', { activeGeneration: active });
         return null;

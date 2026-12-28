@@ -321,7 +321,7 @@ function memoryFixture() {
 function makeRes() { return { statusCode: null, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v; }, end(text) { this.body = text; this.done?.(); } }; }
 
 await test('budget arithmetic uses early threshold and real safety reserve', () => {
-  assert.equal(VERSION, '1.5.0');
+  assert.equal(VERSION, '1.6.0');
   assert.deepEqual(budget, { contextWindow: C, reservedCompletion: R, messageBudget: 792176, safety: 55452, hard: 736724, threshold: 650117, retainTokens: 126748, summaryRangeBudget: 411931, fallbackChunkBudget: 269339 });
   assert.ok(budget.threshold < budget.hard && budget.hard < budget.messageBudget && budget.messageBudget < C);
   const small = computeBudget({ contextWindow: 65536, reservedCompletion: 8192, config: cfg });
@@ -2399,7 +2399,7 @@ await test('v0.6 committed model folds build a durable ledger; one bounded ancho
     let status = readStatus(h);
     let st = status.sessions[0];
     assert.equal(st.last.phase, 'summarized-ok');
-    assert.equal(status.version, '1.5.0');
+    assert.equal(status.version, '1.6.0');
     assert.equal(st.memory.folds, h.calls.summarized);
     assert.equal(st.memory.events, 24, 'all original raw events are covered by committed folds');
     assert.ok(st.memory.anchors.instructions >= 1 && st.memory.anchors.decisions >= 1);
@@ -2819,6 +2819,79 @@ await test('v1.5 native backfill runs oldest-first in bounded batches and resume
     const deferred = deferredEvents.find(e => e.reason === 'no-new-lines-since-visible-anchor' && e.generation === 11);
     assert.ok(deferred && deferred.activeGeneration === 8, JSON.stringify(deferredEvents.slice(-5)).slice(0, 700));
   } catch (error) { console.error(readStatus(h)?.sessions?.[0]); throw error; } finally { try { h.cleanup(); } catch {} fs.rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+await test('v1.6 checkpoint narrative is not promoted to decisions; old clues render separately while constraints stay active', () => {
+  const checkpoint = {
+    seq: 70, type: 'user/message',
+    data: {
+      source: { kind: 'compact-checkpoint' },
+      message: {
+        role: 'user',
+        content: [{
+          type: 'text',
+          text: [
+            '<compacted-summary>',
+            '最终 kernelsu16v 成功（旧任务结果）。',
+            '完整历史仍保留在日志中。',
+            'Check files and completed external actions before repeating work.',
+            '模型继续整理后新增：最终决定采用只读查询。',
+            '必须保留旧版本只读。',
+            '下一步还需要检查旧日志。',
+            '</compacted-summary>',
+          ].join('\n'),
+        }],
+      },
+    },
+  };
+  const batch = __test.extractMemoryAnchors({ eventAt(seq) { return seq === 70 ? checkpoint : undefined; } }, [70]);
+  assert.equal(batch.decisions.some(item => item.text.includes('kernelsu16v')), false, 'outcome narrative is not a decision');
+  assert.equal(batch.decisions.some(item => item.text.includes('完整历史仍保留')), false, 'descriptive summary prose is not a decision');
+  assert.equal(batch.decisions.some(item => item.text.includes('Check files')), false, 'quoted system reminder is not a decision');
+  assert.ok(batch.decisions.some(item => item.text.includes('最终决定采用只读查询')), 'explicit decision survives the tighter checkpoint gate');
+  assert.ok(batch.openLoops.some(item => item.text.includes('下一步还需要检查旧日志')));
+
+  const ledger = __test.emptyMemoryLedger('aged-ledger');
+  ledger.folds = 5;
+  ledger.maxSeq = 20000;
+  ledger.instructions = [
+    { seq: 4500, text: '能不能把旧页面改一下', weight: 1, source: 'user' },
+    { seq: 19800, text: '继续优化。', weight: 1, source: 'user' },
+    { seq: 1000, text: '必须保留旧版本只读。', weight: 4, source: 'user-constraint' },
+  ];
+  ledger.decisions = [
+    { seq: 5000, text: '最终决定采用旧方案。', weight: 4, source: 'checkpoint' },
+    { seq: 19000, text: '最终决定采用新方案。', weight: 4, source: 'assistant' },
+  ];
+  ledger.openLoops = [
+    { seq: 4000, text: '下一步检查旧任务。', weight: 4, source: 'assistant', firstSeq: 4000 },
+    { seq: 19500, text: '下一步检查新任务。', weight: 4, source: 'assistant', firstSeq: 19500 },
+  ];
+  const manifest = new Set();
+  const card = __test.renderMemoryAnchor(ledger, { maxChars: 5200, recallAvailable: true, manifest, staleClueAgeEvents: 6000 });
+  const marker = '旧线索（较久未直接确认，仅降低展示优先级；可能已过时，原文仍可查）';
+  const at = card.indexOf(marker);
+  assert.ok(at >= 0, card);
+  const activePart = card.slice(0, at);
+  const oldPart = card.slice(at);
+  assert.ok(activePart.includes('继续优化。'));
+  assert.ok(activePart.includes('必须保留旧版本只读。'), 'explicit user constraints never age out of the active constraints');
+  assert.ok(activePart.includes('最终决定采用新方案。'));
+  assert.ok(activePart.includes('下一步检查新任务。'));
+  assert.ok(!activePart.includes('旧方案') && !activePart.includes('旧任务') && !activePart.includes('旧页面'));
+  assert.ok(oldPart.includes('旧方案') && oldPart.includes('旧任务') && oldPart.includes('旧页面'));
+  assert.ok([...manifest].some(key => key.startsWith('aged:')), 'aged clues use distinct coverage keys so a delta can disclose the move');
+
+  const legacy = __test.emptyMemoryLedger('legacy-checkpoint');
+  legacy.decisions = [
+    { seq: 10, text: '被折叠内容统计：用户消息 853 条。', weight: 2, source: 'checkpoint' },
+    { seq: 11, text: 'Check files and completed external actions before repeating work.', weight: 4, source: 'checkpoint' },
+    { seq: 12, text: '结论：保留旧版本只读。', weight: 4, source: 'checkpoint' },
+  ];
+  const cleaned = __test.sanitizeMemoryLedger(legacy);
+  assert.deepEqual(cleaned.decisions.map(item => item.text), ['结论：保留旧版本只读。']);
+  assert.ok(cleaned.assistantNotes.some(item => item.text.includes('被折叠内容统计')));
+  assert.ok(cleaned.assistantNotes.some(item => item.text.includes('Check files')));
 });
 
 await test('v1.2 a visible G card receives compact deltas for later folds, chains after admission, and falls back to a full card once folded', async () => {

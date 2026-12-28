@@ -1,7 +1,7 @@
 {
   "name": "dsh-tide-compact",
-  "version": "1.5.0",
-  "description": "潮汐压缩 Tide Compact：面向 DeepSeek Harness 0.4.0-rc.1 的原生自动上下文压缩守卫。三层护栏、确定性摘录兜底、保留原 0.62 阈值但按官方真实 usage 判定、按来源分级的过程笔记与错误证据、可续跑的最旧优先 native 回填、中英后端诊断、显式撤回/重申、语义版本取代、精确约束保全与完整原文召回；默认 dry-run，可观测、可审计。",
+  "version": "1.6.0",
+  "description": "潮汐压缩 Tide Compact：面向 DeepSeek Harness 0.4.0-rc.1 的原生自动上下文压缩守卫。三层护栏、确定性摘录兜底、保留原 0.62 阈值但按官方真实 usage 判定、checkpoint 叙述不冒充决策、旧线索仅降展示优先级而约束与原文不动、可续跑 native 回填、中英诊断与完整原文召回；默认 dry-run，可观测、可审计。",
   "license": "MIT",
   "author": "PWater",
   "type": "module",

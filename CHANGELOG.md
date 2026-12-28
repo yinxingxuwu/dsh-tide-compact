@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.6.0 - 2026-12-28
+
+- **Aged retrieval demotion (display only).** `staleClueAgeEvents` (default
+  6000, clamped 1000..50000) separates active display from old clues when
+  `maxSeq - latestDirectSeq` exceeds the window. Old ordinary decisions,
+  open loops and low-weight user requests move to a final "old clues" section;
+  explicit `user-constraint` rows and weight >= 3 constraints never age out.
+  Direct restatement refreshes `lastDirectSeq` and returns the row to active.
+  Rows are not deleted or marked invalid; `tide_recall` still reaches them.
+  Distinct `aged:` manifest keys let delta cards disclose the move once and
+  prevent repeats. Based on storage-vs-retrieval strength and
+  availability-vs-accessibility (Bjork; Tulving), temporal-validity separation
+  and recency-only ranking; no random decay or physical forgetting.
+- **Checkpoint narrative precision.** Checkpoint summaries no longer promote
+  ordinary prose to decisions by broad keyword hits. Only explicit
+  decision/rule/root-cause prefixes survive (optionally after a short colon
+  lead-in); outcomes, progress counts and quoted reminders stay out. Existing
+  checkpoint-sourced decision rows are migrated idempotently to low-trust
+  assistant notes on sanitize. Fixes the false positive where the word
+  `结论` inside the prefix made `结论：保留…` look like a release-verdict note.
+- Live dry migration on three huge sidecars reduced decisions 160→55, 121→33
+  and 160→76; 55/33/76 remain active-ish after age split and old loops/user
+  requests are demoted from the active card. Backend suite passes 101 checks;
+  live/release clients and real rc.1 compatibility pass. Threshold stays 0.62.
+
 ## 1.5.0 - 2026-12-28
 
 - **Resumable oldest-first native backfill.** New/old sessions without a

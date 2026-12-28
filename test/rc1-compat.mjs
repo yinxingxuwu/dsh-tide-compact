@@ -31,7 +31,7 @@ const engine = new Tide(ctx, {});
 assert.equal(projection?.init?.call ? true : projection !== null, true, 'answered-route projection registered once');
 assert.equal(engine.tideReplacement.transactionCore, 'BasicCompactionEngine@0.4.0-rc.1');
 assert.equal(engine.tideReplacement.kernelContract, 'rc1-routed-quote');
-assert.equal(engine.tideReplacement.version, '1.5.0');
+assert.equal(engine.tideReplacement.version, '1.6.0');
 assert.equal(engine.config.auto, true);
 assert.equal(engine.config.thresholdRatio, 0.9);
 assert.equal(engine.config.headroomTokens, 32768);
